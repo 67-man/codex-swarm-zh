@@ -1,0 +1,7 @@
+interface:
+  display_name: "蜂群 · Swarm"
+  short_description: "打开中文看板，查看独立工作线程的任务、消息与关系图"
+  default_prompt: "用 $swarm 先打开看板，检查连接后等我指定任务。"
+  brand_color: "#B1780D"
+policy:
+  allow_implicit_invocation: false

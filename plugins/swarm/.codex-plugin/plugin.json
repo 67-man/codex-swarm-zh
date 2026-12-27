@@ -1,0 +1,26 @@
+{
+  "name": "swarm",
+  "version": "0.1.0-beta.1",
+  "description": "在 Codex 会话内打开中文蜂群面板，协调独立工作线程并回放消息。",
+  "author": {
+    "name": "67-man"
+  },
+  "homepage": "https://github.com/67-man/codex-swarm-zh",
+  "license": "Apache-2.0",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "蜂群 · Swarm 中文版",
+    "shortDescription": "中文消息板、成员状态与关系图回放",
+    "longDescription": "通过独立的 Codex 工作线程拆分任务、互相点名和复核结果。需要 Node.js 与已登录的 Codex CLI，工作线程会消耗额度。",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "$swarm 只打开蜂群看板，检查界面连接，不派发成员。"
+    ],
+    "brandColor": "#B1780D"
+  }
+}

@@ -1,0 +1,129 @@
+// Codex Swarm ZH · modified by 67-man. See NOTICE and LICENSE.
+import { authBlocked, AUTH_NOTICE } from "./shared/worker-auth.js";
+// Local Codex integration for Anthemy/codex-swarm 0.6.0. No Web server.
+import fs from "node:fs";
+import path from "node:path";
+import {randomUUID} from "node:crypto";
+import {loadPanel} from "./panel-resource.js";
+import {z} from "zod/v4";
+import {effortLevels} from "./shared/effort.js";
+import type {SwarmStore} from "./store/swarm-store.js";
+import type {LifecycleManager} from "./engine/lifecycle-manager.js";
+import {canonicalizePath} from "./shared/paths.js";
+const uri="ui://swarm-zh/v0.1.0-beta.1/board.html",mimeType="text/html;profile=mcp-app";
+const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
+const room=z.string().regex(/^[0-9a-f-]{36}$/);
+const open=z.strictObject({project:z.string().min(1),title:z.string().min(1).max(240).optional(),room:room.optional(),model:z.string().min(1).max(128).optional(),coordinator_effort:z.enum(effortLevels).optional().describe("当前主会话实际档位；未确认时省略。新建同模型成员默认继承。")});
+const state=z.strictObject({room,after:z.number().int().nonnegative().default(0),mode:z.enum(["inline","fullscreen"]).optional()});
+const result=(d:unknown,ui=false)=>({structuredContent:d,content:[{type:"text",text:JSON.stringify(d)}],...(ui?{_meta:meta}:{})});
+const schema=(v:z.ZodType)=>z.toJSONSchema(v,{io:"input"});
+const direct=z.strictObject({room,name:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/),text:z.string().trim().min(1).max(8000)});
+const recovery=z.strictObject({
+  room,instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/),
+  thread_id:z.string().min(1).max(144),brief_seq:z.number().int().positive(),
+  worker_auth_restored:z.literal(true)
+});
+const tools=[
+ {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
+ {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:"open_board",description:"Open the native Swarm board. New team: absolute project, title and actual Codex model. For history use room and project only.",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
+ {name:"view_state",description:"Embedded board synchronization only.",inputSchema:schema(state),annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
+ {name:"panel_status",description:"Check actual embedded UI handshake and active room before starting workers.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}}
+];
+const policy="Only act within the assigned task. No delegation. No browsers or external services. No credentials or sensitive data in posts. Follow applicable AGENTS.md and user constraints. Post concise evidence with post_message and use @name to request action. ";
+export class NativePanel{
+ readonly tools=tools;
+ readonly resource={uri,mimeType,name:"🐝 Swarm · 蜂群"};
+ active="";
+ project="";
+ private lastRoom='';
+ private viewed=new Map<string,{mode:string,time:number}>();
+ private allowed=new Map<string,string>();
+ constructor(private store:SwarmStore,private lifecycle:LifecycleManager,private bridge:string,private thread:string|null){}
+ resourceRead(u:unknown){
+   if(u!==uri)throw Error("Unknown panel");
+   return {contents:[{uri,mimeType,text:loadPanel(),_meta:{ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]}}}}]};
+ }
+ caller(){return {role:"coordinator" as const,bridgeSessionId:this.bridge,codexThreadId:this.thread,cwd:this.project,swarmId:this.active};}
+ private snapshot(id:string,after:number){
+   const project=this.allowed.get(id);
+   if(!project)throw Error("Open this room in the current session first.");
+   const r=this.store.getSwarm(id);
+   if(!r||r.cwd!==project)throw Error("Unknown room or project mismatch");
+   const raw=this.store.listMembers(id);
+   const names=new Map(raw.map(m=>[m.instanceId,m.isCurrentAlias?m.logicalName:m.instanceId]));
+   const members=raw.map(m=>({name:names.get(m.instanceId),agent_id:m.threadId,model:m.model,effort:m.effort,reported_effort:this.lifecycle.reportedEffort(m.threadId,m.model),role:m.role==="coordinator"?"协调者":m.logicalName.startsWith("verifier")?"独立验证":"执行者",
+     task:authBlocked(m)?AUTH_NOTICE:r.plan?.tasks?.[m.logicalName]??(m.role==="coordinator"?r.title:m.workspaceMode),status:m.phase==="KILLED"?"retired":m.lastErrorCode?"blocked":m.runState==="working"?"active":"standby",lastRead:m.lastReadSeq,phase:m.runState,wake:m.wakeMode,workspace:m.workspaceMode}));
+   const posts=this.store.queryMessages({swarmId:id,since:after,limit:60,includeBriefBodies:true}).map(p=>({
+     seq:p.seq,ts:p.createdAtMs,body:p.fullBriefText||p.bodyText,sender:names.get(p.senderInstanceId)??p.senderName,kind:p.kind,channel:p.channel,
+     to:p.mentions.length?p.mentions.map(x=>names.get(x.targetInstanceId)??x.mentionToken.replace(/^@/,"")):p.bodyText.includes("@all")?["all"]:[]}));
+   return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,archived:id!==this.active||r.status!=="ACTIVE"};
+ }
+ async special(name:string,raw:unknown){
+   if(name==="open_board"){
+     const a=open.parse(raw);
+     if(!path.isAbsolute(a.project)||!fs.statSync(a.project).isDirectory())throw Error("Absolute project directory required.");
+     const project=canonicalizePath(a.project);
+     let id=a.room;
+     if(!id){
+       if(!a.title||!a.model)throw Error("Provide title and current model.");
+       const existing=this.active?this.store.getSwarm(this.active):null;
+       if(existing&&existing.cwd!==project)throw Error("Open a separate Codex conversation for another project.");
+       const out=await this.lifecycle.handleSwarmTool({role:"coordinator",bridgeSessionId:this.bridge,codexThreadId:this.thread??this.store.getSwarm(this.active)?.coordinatorThreadId??randomUUID(),cwd:project},{action:"title",title:a.title,model:a.model,effort:a.coordinator_effort});
+       id=(out as {swarm_id:string}).swarm_id;
+       this.active=id;this.project=project;
+     }
+     if(a.room&&a.coordinator_effort&&id===this.active&&project===this.project){
+       this.store.updateMemberRuntime(id,"coordinator#1",{effort:a.coordinator_effort});
+     }
+     this.allowed.set(id,project);this.lastRoom=id;
+     return result(this.snapshot(id,0),true);
+   }
+   if(name==="view_state"){
+     const a=state.parse(raw),data=this.snapshot(a.room,a.after);
+     if(a.mode){
+       this.viewed.set(a.room,{mode:a.mode,time:Date.now()});
+     }
+     return result(data);
+   }
+   if(name==="resume_after_auth"){
+     const d=recovery.parse(raw);
+     const v=this.viewed.get(d.room);
+     if(d.room!==this.active||this.lastRoom!==this.active||!v||Date.now()-v.time>30000)
+       throw Error("Use only the active, connected board. History views cannot resume workers.");
+     return result(await this.lifecycle.resumeAuthenticatedMember(d.room,d.instance_id,d.thread_id,d.brief_seq));
+   }
+   if(name==="direct_message"){
+     const d=direct.parse(raw);
+     const v=this.viewed.get(d.room);
+     if(d.room!==this.active||this.lastRoom!==this.active||!v||Date.now()-v.time>30000)throw Error("No live board for this room");
+     return result(await this.lifecycle.direct(d.room,d.name,d.text));
+   }
+   if(name==="panel_status"){
+     const v=this.viewed.get(this.lastRoom);
+     return result({room:this.lastRoom,mode:v?.mode??"no-handshake",last_sync_ms:v?.time??null,ready:!!v&&Date.now()-v.time<30000});
+   }
+   return null;
+ }
+ prepare(name:string,arg:unknown){
+   if(!this.active||this.lastRoom!==this.active)throw Error("Call open_board via native MCP first.");
+   const a=structuredClone(arg) as Record<string,unknown>;
+   if(name==="swarm"&&a.action==="add"){
+     if(this.store.listMembers(this.active,{includeKilled:false}).some(m=>m.role==="worker" && authBlocked(m)))
+       throw Error(AUTH_NOTICE);
+     const v=this.viewed.get(this.active);
+     if(!v||Date.now()-v.time>30000)throw Error("PANEL_NOT_CONNECTED: open the native card first. No workers started.");
+     if(a.tasks||a.n||!Array.isArray(a.members)||!a.members.length||a.members.length>3)throw Error("Use members array of 1–3 named workers.");
+     if(this.store.listMembers(this.active,{includeKilled:false}).filter(m=>m.role==="worker").length+a.members.length>3)throw Error("Three live workers maximum.");
+     for(const m of a.members){
+       if(!m||typeof m.brief!=="string"||!m.brief.trim()||m.model_provider||m.fork||m.skills||m.sandbox==="danger-full-access")throw Error("Provide an explicit, scoped worker brief. No provider change, fork, skills or full access.");
+       m.brief=policy+m.brief;
+       m.mcp_allowlist=[];
+       if(m.sandbox!=="workspace-write"||/^verifier/.test(m.name))m.sandbox="read-only";
+       if(m.sandbox==="workspace-write"&&(!m.workspace||m.workspace==="inherit")&&!m.owned_paths?.length)throw Error("Specify non-overlapping owned_paths or an isolated Git workspace.");
+     }
+   }
+   if(a.acceptance_cmd||a.model_provider||a.force||a.fork||a.skills||a.sandbox==="danger-full-access")throw Error("Unsafe or unsupported override.");
+   return a;
+ }
+}

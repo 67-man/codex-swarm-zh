@@ -1,0 +1,23 @@
+{
+  "name": "codex-swarm-zh",
+  "version": "0.1.0-beta.1",
+  "private": true,
+  "type": "module",
+  "description": "Chinese MCP Apps board and local worker orchestration for Codex",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.json && node scripts/bundle.mjs",
+    "test": "npm run build && node --no-warnings=ExperimentalWarning tests/engine.mjs && node --no-warnings=ExperimentalWarning tests/effort.mjs && node --no-warnings=ExperimentalWarning tests/plugin.mjs"
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

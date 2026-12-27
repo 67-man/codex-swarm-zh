@@ -1,0 +1,20 @@
+{
+  "name": "swarm-zh",
+  "interface": {
+    "displayName": "蜂群 · 中文版"
+  },
+  "plugins": [
+    {
+      "name": "swarm",
+      "source": {
+        "source": "local",
+        "path": "./plugins/swarm"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

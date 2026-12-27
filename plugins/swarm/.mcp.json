@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "swarm": {
+      "command": "node",
+      "args": [
+        "--no-warnings=ExperimentalWarning",
+        "./server.mjs"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "CODEX_HOME",
+        "CODEX_CLI_PATH",
+        "CODEX_THREAD_ID",
+        "CODEX_SWARM_CODEX_BIN",
+        "CODEX_SWARM_HOME",
+        "SWARM_ZH_BASIC"
+      ]
+    }
+  }
+}

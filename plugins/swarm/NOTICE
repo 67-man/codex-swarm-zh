@@ -1,0 +1,9 @@
+Codex Swarm ZH 0.1.0-beta.1
+Adapted by 67-man from Anthemy/codex-swarm 0.6.0
+https://github.com/Anthemy/codex-swarm/tree/ad3602784c8ad27a0a27f7d1b54ce444e0dc1f67
+Copyright 2026 codex-swarm Contributors. Licensed under Apache License 2.0.
+Changes include the Codex MCP Apps surface, Chinese localization support,
+worker sandbox and wakeup controls, and authorization failure handling.
+The bundled JavaScript includes Zod under the MIT license, see LICENSE.zod.
+No Google Antigravity application, UI bundles, logos or fonts are distributed.
+This project is independent and is not endorsed by Google or OpenAI.
