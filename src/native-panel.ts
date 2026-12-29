@@ -12,7 +12,8 @@ import type {LifecycleManager} from "./engine/lifecycle-manager.js";
 import {canonicalizePath} from "./shared/paths.js";
 import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engine/team-coordinator.js";
 import {memberLabel} from "./shared/worker-name.js";
-const uri="ui://swarm-zh/v0.2.0-beta.3/board.html",mimeType="text/html;profile=mcp-app";
+import {workerCount} from "./shared/worker-count.js";
+const uri="ui://swarm-zh/v0.2.0-beta.4/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
@@ -97,6 +98,7 @@ export class NativePanel{
    const room=this.store.getSwarm(id)!;
    const team=this.lifecycle.teams.describeRoom(id);
    return {room:id,head_seq:room.headSeq,project:room.cwd,title:room.title,...team,
+     ...workerCount(this.store.listMembers(id,{includeKilled:false})),
      next_step:team?.closed_at_ms?"已关闭，保留历史。":this.lifecycle.nextStep(id)};
  }
  resourceRead(u:unknown){
@@ -134,7 +136,7 @@ export class NativePanel{
    const posts=this.store.queryMessages({swarmId:id,since:after,limit:60,includeBriefBodies:true}).map(p=>({
      seq:p.seq,ts:p.createdAtMs,body:p.kind==="brief"?visibleBrief(p.fullBriefText||p.bodyText):p.bodyText,sender:names.get(p.senderInstanceId)??p.senderName,kind:p.kind,channel:p.channel,
      to:p.mentions.length?p.mentions.map(x=>names.get(x.targetInstanceId)??x.mentionToken.replace(/^@/,"")):p.bodyText.includes("@all")?["all"]:[]}));
-   return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,team,profile_editor:true,archived:id!==this.active||r.status!=="ACTIVE"};
+   return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,team,...workerCount(raw),profile_editor:true,archived:id!==this.active||r.status!=="ACTIVE"};
  }
  private requireLivePanel(id:string){
    const v=this.viewed.get(id),r=this.store.getSwarm(id);
@@ -279,7 +281,7 @@ export class NativePanel{
    }
    return null;
  }
- prepare(name:string,arg:unknown){
+ prepare(name:string,arg:unknown,notify?:(message:string)=>void){
    if(!this.active||this.lastRoom!==this.active||this.store.getSwarm(this.active)?.status!=="ACTIVE")throw Error("Call open_board via native MCP first.");
    const a=structuredClone(arg) as Record<string,unknown>;
    const currentTeam=this.store.teamState(this.active);
@@ -287,12 +289,12 @@ export class NativePanel{
    if(currentTeam&&name==="swarm"&&a.action==="kill")throw Error("TEAM_RETAINED: 团队模式保留成员，不能直接清空或移除。");
    if(currentTeam?.paused&&name==="swarm"&&a.action==="add")throw Error("团队已暂停。");
    if(name==="swarm"&&a.action==="add"){
-     if(this.store.listMembers(this.active,{includeKilled:false}).some(m=>m.role==="worker" && authBlocked(m)))
+     const roster=this.store.listMembers(this.active,{includeKilled:false});
+     if(roster.some(m=>m.role==="worker" && authBlocked(m)))
        throw Error(AUTH_NOTICE);
      const v=this.viewed.get(this.active);
      if(!v||Date.now()-v.time>30000)throw Error("PANEL_NOT_CONNECTED: open the native card first. No workers started.");
-     if(a.tasks||a.n||!Array.isArray(a.members)||!a.members.length||a.members.length>3)throw Error("Use a members array of 1–3 workers. Omit names for automatic English names.");
-     if(this.store.listMembers(this.active,{includeKilled:false}).filter(m=>m.role==="worker").length+a.members.length>3)throw Error("Three live workers maximum.");
+     if(a.tasks||a.n||!Array.isArray(a.members)||!a.members.length)throw Error("请用 members 提供至少一名成员的工作说明。");
      for(const m of a.members){
        if(!m||typeof m.brief!=="string"||!m.brief.trim()||m.model_provider||m.fork||m.skills||m.sandbox==="danger-full-access")throw Error("Provide an explicit, scoped worker brief. No provider change, fork, skills or full access.");
        m.brief=policy+(m.verifier?"\n"+reviewPolicy:"")+"\n[任务]\n"+m.brief;
@@ -300,6 +302,8 @@ export class NativePanel{
        if(m.verifier || m.sandbox!=="workspace-write"||/^verifier/i.test(m.name))m.sandbox="read-only";
        if(m.sandbox==="workspace-write"&&(!m.workspace||m.workspace==="inherit")&&!m.owned_paths?.length)throw Error("Specify non-overlapping owned_paths or an isolated Git workspace.");
      }
+     const {warning}=workerCount(roster,a.members.length);
+     if(warning)notify?.(warning);
    }
    if(a.acceptance_cmd||a.model_provider||a.force||a.fork||a.skills||a.sandbox==="danger-full-access")throw Error("Unsafe or unsupported override.");
    return a;

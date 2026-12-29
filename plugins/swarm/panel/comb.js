@@ -59,6 +59,8 @@ body.sc-basic-graph:not(.sc-view) main{gap:6px}
 #sw-comb .sc-small .sc-cell :is(.sc-name,.sc-work){font-size:11px}
 #sw-comb .sc-small .sc-cell .sc-tag{font-size:10px}
 #sw-comb .sc-edges{z-index:2}
+#sw-comb .sc-edges.sc-behind{z-index:0}
+#sw-comb .sc-cell{z-index:1}
 #sw-comb .sc-edge{color:var(--sc-green)}
 #sw-comb .sc-edge.sc-waiting{color:var(--sc-amber)}
 #sw-comb .sc-edge.sc-message{color:var(--sc-hint)}
@@ -126,15 +128,29 @@ body.sc-basic-graph:not(.sc-view) main{gap:6px}
   }
   // Axial hex coordinates. Transpose to flat-top cells in landscape panels.
   function layout(n,width){
+    // Grow down the panel instead of squeezing large rosters into the
+    // original four-cell diamond. Alternating rows share a hex lattice.
+    if(n>4){
+      const gap=8,k=Math.sqrt(3)/2;
+      const columns=Math.max(2,Math.min(Math.ceil((n+1)/2),Math.floor(width/(108+gap))));
+      const size=Math.min(144,(width-8-gap*(columns-1))/columns);
+      const pitch=size+gap,h=size/k,centers=[];
+      let row=0;
+      while(centers.length<n){
+        const slots=columns-(row%2);
+        const count=Math.min(n-centers.length,slots);
+        const start=Math.floor((slots-count)/2);
+        for(let i=0;i<count;i++){
+          centers.push({x:width/2+(i+start-(slots-1)/2)*pitch,y:7+h/2+row*k*pitch});
+        }
+        row++;
+      }
+      return {wide:false,gap,w:size,h,width,height:Math.ceil(14+h+(row-1)*pitch*k),pitch,size,centers};
+    }
     const wide=width>=450;
     const gap=wide?11:8;
     const rows=n<=1?[[0,0]]:n===2?[[-.25,0],[.25,1]]:
       [[0,0],[-.5,1],[.5,1],...(n>=4?[[0,2]]:[])];
-    // Existing rooms may have more members than the default roster.
-    for(let i=4;i<n;i++){
-      const off=i-4,base=3+Math.floor(off/3)*2;
-      rows.push(off%3===2?[0,base+1]:[off%3===0?-.5:.5,base]);
-    }
     const k=Math.sqrt(3)/2,extent=Math.max(...rows.map(p=>p[1]));
     const span=n===1?1:n===2?1.5:2;
     const fit=wide?(width-gap*(k*extent)-12)/(1/k+k*extent):(width-(span-1)*gap-8)/span;
@@ -242,13 +258,16 @@ body.sc-basic-graph:not(.sc-view) main{gap:6px}
       pos.set(m.name,g.centers[i]);stage.append(cell(m,d,g,g.centers[i],groups,i));
     });
     const overlay=svg("svg",{class:"sc-edges",viewBox:"0 0 "+g.width+" "+g.height,"aria-hidden":true});
+    const behind=svg("svg",{class:"sc-edges sc-behind",viewBox:"0 0 "+g.width+" "+g.height,"aria-hidden":true});
     const lower=root.querySelector(".sc-handoffs");lower.replaceChildren();
     const labels={waiting:"等待交付",delivered:"已交接",done:"已完成",message:"发来消息"};
     for(const h of edges){
       if(filter&&!selected?.members.some(n=>n===h.from||n===h.to))continue;
       const fresh=painted&&!previousTransfers.has(idOf(h))&&h.state!=="waiting"&&
         (h.post??h.reply??0)>previousPosts;
-      drawArrow(overlay,pos.get(h.from),pos.get(h.to),h,fresh,g);
+      const from=pos.get(h.from),to=pos.get(h.to);
+      const layer=Math.hypot(to.x-from.x,to.y-from.y)>g.pitch*1.25?behind:overlay;
+      drawArrow(layer,from,to,h,fresh,g);
       const line=button("",()=>open(h.to),"sc-event sc-"+h.state);
       line.dataset.from=h.from;line.dataset.to=h.to;
       line.append(el("span","sc-from",h.from),el("span","sc-arrow","→"),el("span","sc-to",h.to),
@@ -260,7 +279,7 @@ body.sc-basic-graph:not(.sc-view) main{gap:6px}
     }
     if(!lower.childElementCount)lower.append(el("div","sc-empty",members.length===1?"等待成员加入":d.archived?"已归档":d.team?.paused?"已暂停后续派工":
       members.some(m=>m.name!=="coordinator"&&m.state==="working")?"各自进行中":"暂无交接"));
-    previousTransfers=new Set(edges.map(idOf));previousPosts=d.total||0;painted=true;stage.append(overlay);
+    previousTransfers=new Set(edges.map(idOf));previousPosts=d.total||0;painted=true;stage.append(behind,overlay);
     if(focused)Array.from(stage.querySelectorAll("button")).find(b=>b.dataset.member===focused)?.focus({preventScroll:true});
   }
   function switchView(next){

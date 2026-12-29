@@ -48,6 +48,7 @@ import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
 import { pinnedMessages } from "./board-engine.js";
 import { addresses, memberLabel, nextWorkerName, validateHandle } from "../shared/worker-name.js";
+import {workerCount} from "../shared/worker-count.js";
 import { isTerminalReviewConfirmation } from "./deterministic-monitor.js";
 import type {TeamInput,TeamCoordinator} from "./team-coordinator.js";
 import type { WakeupScheduler } from "./wakeup-scheduler.js";
@@ -203,10 +204,10 @@ export class RosterManager {
 
   public buildSwarmStatusOutput(swarm: SwarmRecord, includeWakeDetails: boolean, web = false): SwarmStatusOutput {
     const freshSwarm = this.deps.store.getSwarm(swarm.swarmId) ?? swarm;
-    const members = this.deps.store
-      .listMembers(freshSwarm.swarmId, { includeKilled: true })
-      .map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
+    const raw=this.deps.store.listMembers(freshSwarm.swarmId, { includeKilled: true });
+    const members=raw.map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
     return {
+      ...workerCount(raw),
       swarm_id: freshSwarm.swarmId,
       room_state: freshSwarm.status,
       title: freshSwarm.title,
@@ -692,9 +693,6 @@ export class RosterManager {
       if (input.name !== undefined || input.n !== undefined || input.tasks !== undefined) {
         throw new SwarmError("INVALID_NAME", "Parameter 'members' is mutually exclusive with 'name', 'n', and 'tasks'.");
       }
-      if (input.members.length > 16) {
-        throw new SwarmError("INVALID_NAME", "members length must be between 1 and 16.");
-      }
       const seenNames = new Set<string>();
       specs = input.members.map((m) => {
         const logicalName = m.name?.trim().toLowerCase() ?? "";
@@ -732,7 +730,6 @@ export class RosterManager {
       }
 
       if (input.tasks && input.tasks.length > 0) {
-        if (input.tasks.length > 16) throw new SwarmError("INVALID_NAME", "tasks length must be <= 16.");
         specs = input.tasks.map((slice, idx) => {
           const logicalName = `${baseName}-${idx + 1}`;
           validateLogicalMemberName(logicalName);
@@ -742,8 +739,8 @@ export class RosterManager {
           };
         });
       } else if (input.n !== undefined && input.n > 1) {
-        if (!Number.isInteger(input.n) || input.n > 16) {
-          throw new SwarmError("INVALID_NAME", "n must be an integer between 1 and 16.");
+        if (!Number.isSafeInteger(input.n)) {
+          throw new SwarmError("INVALID_NAME", "n must be a positive safe integer.");
         }
         specs = Array.from({ length: input.n }, (_, idx) => {
           const logicalName = `${baseName}-${idx + 1}`;
@@ -1079,6 +1076,7 @@ export class RosterManager {
       });
 
       const succeeded = added.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      const count=workerCount(this.deps.store.listMembers(swarm.swarmId,{includeKilled:false}));
       const startedSummary = succeeded.map((m) => ({
         name: m.name,
         instance_id: m.instance_id,
@@ -1097,6 +1095,7 @@ export class RosterManager {
         const baseDetails = isSwarmError(only.reason) ? only.reason.details : {};
         throw new SwarmError(errorCode, only.entry.message, {
           ...baseDetails,
+          ...count,
           failures: [only.entry],
           added: startedSummary
         });
@@ -1112,6 +1111,7 @@ export class RosterManager {
         const detailSummary = failures.map((f) => `${f.name}: [${f.error_code}] ${f.message}`).join("; ");
         const message = `Multiple workers failed to start (${failures.length}): ${detailSummary}`;
         throw new SwarmError(errorCode, message, {
+          ...count,
           failures,
           ...(startedSummary.length > 0 ? { added: startedSummary } : {})
         });
@@ -1119,6 +1119,7 @@ export class RosterManager {
 
       return {
         status: "added",
+        ...count,
         swarm_id: swarm.swarmId,
         board_url: this.deps.getBoardUrl(swarm.swarmId),
         added: succeeded
@@ -1277,7 +1278,6 @@ export class RosterManager {
     if (!useAllWorkers && requestedNames.length === 0) {
       throw new SwarmError("INVALID_NAME", "Member name, names, or all_workers=true is required for swarm kill.");
     }
-    if (requestedNames.length > 16) throw new SwarmError("INVALID_NAME", "names length must be between 1 and 16.");
     if (requestedNames.includes(COORDINATOR_LOGICAL_NAME)) {
       throw new SwarmError("PERMISSION_DENIED", "Cannot kill coordinator.");
     }
@@ -1420,7 +1420,6 @@ export class RosterManager {
     const targetNames =
       rawNames && rawNames.length > 0 ? Array.from(new Set(rawNames)) : singleName ? [singleName] : [];
     if (targetNames.length === 0) throw new SwarmError("INVALID_NAME", "Member name or names is required for swarm merge.");
-    if (targetNames.length > 16) throw new SwarmError("INVALID_NAME", "names length must be between 1 and 16.");
 
     const resolved = await this.resolveCallerContext(caller, { createIfMissing: false });
     if (!resolved.swarm || !resolved.swarm.repoRoot) {

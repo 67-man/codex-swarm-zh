@@ -11499,7 +11499,7 @@ function deriveOwnedWritableRoots(workspacePath, ownedPaths) {
 // src/shared/constants.ts
 import os2 from "node:os";
 import path4 from "node:path";
-var CODEX_SWARM_VERSION = "0.2.0-beta.3";
+var CODEX_SWARM_VERSION = "0.2.0-beta.4";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -11647,13 +11647,13 @@ var groupName = external_exports.string().trim().min(1).max(24).regex(/^[^@#\r\n
 var teamName = external_exports.string().trim().min(1).max(36).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 var groupLabel = external_exports.string().trim().max(16).regex(/^[^\p{Cc}\p{Cf}]*$/u);
 var shortText = external_exports.string().trim().max(32).regex(/^[^\p{Cc}\p{Cf}]*$/u);
-var group = external_exports.strictObject({ name: groupName, members: external_exports.array(name).min(1).max(16) });
+var group = external_exports.strictObject({ name: groupName, members: external_exports.array(name).min(1) });
 var assignment = external_exports.strictObject({
   member: name.optional(),
   group: groupName.optional(),
   text: external_exports.string().trim().min(1).max(6e3),
   summary: shortText.optional().describe("显示在蜜蜂名字下面的当前工作。用 4–10 字动宾短语，如「联调登录接口」。"),
-  after: external_exports.array(external_exports.number().int().positive()).max(24).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
+  after: external_exports.array(external_exports.number().int().positive()).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
 });
 var teamInput = external_exports.strictObject({
   action: external_exports.enum(["status", "enable", "organize", "assign", "pause", "resume", "resolve", "close"]),
@@ -11665,7 +11665,7 @@ var teamInput = external_exports.strictObject({
   positions: external_exports.record(name, shortText).optional().describe("每位成员在项目中的简短职位，只在详情展示。"),
   current_work: external_exports.record(name, shortText).optional().describe("更新本轮工作短句，包括 coordinator。仅更新显示，不会派发任务。"),
   roles: external_exports.record(name, external_exports.string().trim().min(1).max(320)).optional().describe("按成员标识更新长期职责，包括 coordinator。"),
-  tasks: external_exports.array(assignment).min(1).max(24).optional().describe("给单人 member 或整个 group 派工。每项仅选一个目标，同一成员按顺序接力。"),
+  tasks: external_exports.array(assignment).min(1).optional().describe("给单人 member 或整个 group 派工。每项仅选一个目标，同一成员按顺序接力。"),
   job: external_exports.number().int().positive().optional(),
   outcome: external_exports.enum(["retry", "accept", "cancel"]).optional(),
   expected_head_seq: external_exports.number().int().nonnegative().optional(),
@@ -11902,7 +11902,12 @@ var TeamCoordinator = class {
             }
             rows.push(batch);
           }
-          if (t.jobs.filter((j) => !terminal(j)).length > 64) throw Error("最多保留 64 项未完成任务。");
+          const depths = /* @__PURE__ */ new Map();
+          for (const job of t.jobs) if (!terminal(job)) {
+            const depth = (depths.get(job.owner) ?? 0) + 1;
+            if (depth > 64) throw Error("同一成员最多保留 64 项未完成任务。");
+            depths.set(job.owner, depth);
+          }
           break;
         }
         case "pause":
@@ -12002,7 +12007,7 @@ var TeamCoordinator = class {
         if (last?.senderInstanceId === m.instanceId) j.reply = last.seq;
         if (ok && last?.kind === "done" && last.senderInstanceId === m.instanceId && new RegExp("#" + j.seq + "(?![0-9])").test(last.bodyText)) {
           finishJob(t, j, true);
-          if (j.initial && j.checkOnDelivery && !otherMentions && !t.paused && !m.lastErrorCode && !t.jobs.some((x) => !terminal(x) && (x.owner === j.owner || x.predecessors?.some((p) => p.owner === j.owner))) && !last.mentions.some((x) => x.targetInstanceId !== COORDINATOR_INSTANCE_ID && x.targetInstanceId !== j.owner) && t.jobs.filter((x) => !terminal(x)).length < 64) {
+          if (j.initial && j.checkOnDelivery && !otherMentions && !t.paused && !m.lastErrorCode && !t.jobs.some((x) => !terminal(x) && (x.owner === j.owner || x.predecessors?.some((p) => p.owner === j.owner))) && !last.mentions.some((x) => x.targetInstanceId !== COORDINATOR_INSTANCE_ID && x.targetInstanceId !== j.owner)) {
             t.jobs.push({
               id: t.nextId++,
               owner: j.owner,
@@ -12023,8 +12028,17 @@ var TeamCoordinator = class {
   }
 };
 
+// src/shared/worker-count.ts
+var WORKER_WARNING_THRESHOLD = 3;
+function workerCount(roster, joining = 0) {
+  const worker_count = roster.filter((m) => m.role === "worker" && m.phase === "RUNNING" && m.isCurrentAlias).length + joining;
+  if (worker_count <= WORKER_WARNING_THRESHOLD) return { worker_count };
+  const warning = (joining ? "加入后将有 " : "已有 ") + worker_count + " 名 worker，并行工作可能加快额度消耗。";
+  return { worker_count, warning };
+}
+
 // src/native-panel.ts
-var uri = "ui://swarm-zh/v0.2.0-beta.3/board.html";
+var uri = "ui://swarm-zh/v0.2.0-beta.4/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var teamUri = uri.replace("/board.html", "/team.html");
@@ -12159,6 +12173,7 @@ var NativePanel = class {
       project: room2.cwd,
       title: room2.title,
       ...team,
+      ...workerCount(this.store.listMembers(id, { includeKilled: false })),
       next_step: team?.closed_at_ms ? "已关闭，保留历史。" : this.lifecycle.nextStep(id)
     };
   }
@@ -12218,7 +12233,7 @@ var NativePanel = class {
       channel: p.channel,
       to: p.mentions.length ? p.mentions.map((x) => names.get(x.targetInstanceId) ?? x.mentionToken.replace(/^@/, "")) : p.bodyText.includes("@all") ? ["all"] : []
     }));
-    return { room: id, title: r.title, project: r.cwd, after, total: r.headSeq, members, posts, team, profile_editor: true, archived: id !== this.active || r.status !== "ACTIVE" };
+    return { room: id, title: r.title, project: r.cwd, after, total: r.headSeq, members, posts, team, ...workerCount(raw), profile_editor: true, archived: id !== this.active || r.status !== "ACTIVE" };
   }
   requireLivePanel(id) {
     const v = this.viewed.get(id), r = this.store.getSwarm(id);
@@ -12364,7 +12379,7 @@ var NativePanel = class {
     }
     return null;
   }
-  prepare(name2, arg) {
+  prepare(name2, arg, notify) {
     if (!this.active || this.lastRoom !== this.active || this.store.getSwarm(this.active)?.status !== "ACTIVE") throw Error("Call open_board via native MCP first.");
     const a = structuredClone(arg);
     const currentTeam = this.store.teamState(this.active);
@@ -12372,12 +12387,12 @@ var NativePanel = class {
     if (currentTeam && name2 === "swarm" && a.action === "kill") throw Error("TEAM_RETAINED: 团队模式保留成员，不能直接清空或移除。");
     if (currentTeam?.paused && name2 === "swarm" && a.action === "add") throw Error("团队已暂停。");
     if (name2 === "swarm" && a.action === "add") {
-      if (this.store.listMembers(this.active, { includeKilled: false }).some((m) => m.role === "worker" && authBlocked(m)))
+      const roster = this.store.listMembers(this.active, { includeKilled: false });
+      if (roster.some((m) => m.role === "worker" && authBlocked(m)))
         throw Error(AUTH_NOTICE);
       const v = this.viewed.get(this.active);
       if (!v || Date.now() - v.time > 3e4) throw Error("PANEL_NOT_CONNECTED: open the native card first. No workers started.");
-      if (a.tasks || a.n || !Array.isArray(a.members) || !a.members.length || a.members.length > 3) throw Error("Use a members array of 1–3 workers. Omit names for automatic English names.");
-      if (this.store.listMembers(this.active, { includeKilled: false }).filter((m) => m.role === "worker").length + a.members.length > 3) throw Error("Three live workers maximum.");
+      if (a.tasks || a.n || !Array.isArray(a.members) || !a.members.length) throw Error("请用 members 提供至少一名成员的工作说明。");
       for (const m of a.members) {
         if (!m || typeof m.brief !== "string" || !m.brief.trim() || m.model_provider || m.fork || m.skills || m.sandbox === "danger-full-access") throw Error("Provide an explicit, scoped worker brief. No provider change, fork, skills or full access.");
         m.brief = policy + (m.verifier ? "\n" + reviewPolicy : "") + "\n[任务]\n" + m.brief;
@@ -12385,6 +12400,8 @@ var NativePanel = class {
         if (m.verifier || m.sandbox !== "workspace-write" || /^verifier/i.test(m.name)) m.sandbox = "read-only";
         if (m.sandbox === "workspace-write" && (!m.workspace || m.workspace === "inherit") && !m.owned_paths?.length) throw Error("Specify non-overlapping owned_paths or an isolated Git workspace.");
       }
+      const { warning } = workerCount(roster, a.members.length);
+      if (warning) notify?.(warning);
     }
     if (a.acceptance_cmd || a.model_provider || a.force || a.fork || a.skills || a.sandbox === "danger-full-access") throw Error("Unsafe or unsupported override.");
     return a;
@@ -12899,16 +12916,16 @@ var swarmAddMemberSchema = external_exports.object({
 var swarmSchema = external_exports.object({
   action: swarmActionEnum.describe("Operation to perform on the swarm."),
   name: external_exports.string().min(1).toLowerCase().optional().describe("Target member logical name (or base prefix when n > 1 or tasks is set). Mutually exclusive with members/names."),
-  names: external_exports.array(external_exports.string().min(1).toLowerCase()).min(1).max(16).optional().describe("Batch list of target member names for action='merge' or action='kill' (1..16). Mutually exclusive with name."),
-  members: external_exports.array(swarmAddMemberSchema).min(1).max(16).optional().describe("一次加入 1–3 名成员。默认只传 brief，省略 name 来分配固定英文名。独立复核员传 verifier=true。 Mutually exclusive with name, n, and tasks."),
+  names: external_exports.array(external_exports.string().min(1).toLowerCase()).min(1).optional().describe("Batch list of target member names for action='merge' or action='kill'. Mutually exclusive with name."),
+  members: external_exports.array(swarmAddMemberSchema).min(1).optional().describe("按任务需要加入成员。超过 3 名 worker 只提示并发和额度消耗，不阻止加入，不需要确认。省略 name 自动分配英文名。独立复核员传 verifier=true。 Mutually exclusive with name, n, and tasks."),
   all_workers: external_exports.boolean().optional().describe("When action='kill', terminate all active workers (or caller's descendants if called by a worker). Mutually exclusive with name and names."),
   brief: external_exports.string().optional().describe("Assignment brief posted publicly on the board for action='add'."),
   fork: external_exports.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
   workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
   sandbox: sandboxModeEnum.optional().describe(MEMBER_FIELD_DESC.sandbox),
   owned_paths: external_exports.array(external_exports.string().min(1)).optional().describe(MEMBER_FIELD_DESC.owned_paths),
-  n: external_exports.number().int().min(1).max(16).optional().describe("Number of homogeneous copies (<name>-1..<name>-n) to spawn. Mutually exclusive with tasks."),
-  tasks: external_exports.array(external_exports.string().min(1)).min(1).max(16).optional().describe("Per-worker task slices (<name>-1..<name>-k) combined with brief. Mutually exclusive with n."),
+  n: external_exports.number().int().min(1).optional().describe("Number of homogeneous copies (<name>-1..<name>-n) to spawn. Mutually exclusive with tasks."),
+  tasks: external_exports.array(external_exports.string().min(1)).min(1).optional().describe("Per-worker task slices (<name>-1..<name>-k) combined with brief. Mutually exclusive with n."),
   channels: external_exports.array(external_exports.string().min(1)).optional().describe(MEMBER_FIELD_DESC.channels),
   skills: external_exports.array(external_exports.string().min(1)).optional().describe(MEMBER_FIELD_DESC.skills),
   mcp_allowlist: external_exports.array(external_exports.string().min(1)).optional().describe(MEMBER_FIELD_DESC.mcp_allowlist),
@@ -16210,8 +16227,10 @@ var RosterManager = class {
   }
   buildSwarmStatusOutput(swarm, includeWakeDetails, web = false) {
     const freshSwarm = this.deps.store.getSwarm(swarm.swarmId) ?? swarm;
-    const members = this.deps.store.listMembers(freshSwarm.swarmId, { includeKilled: true }).map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
+    const raw = this.deps.store.listMembers(freshSwarm.swarmId, { includeKilled: true });
+    const members = raw.map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
     return {
+      ...workerCount(raw),
       swarm_id: freshSwarm.swarmId,
       room_state: freshSwarm.status,
       title: freshSwarm.title,
@@ -16560,9 +16579,6 @@ var RosterManager = class {
       if (input.name !== void 0 || input.n !== void 0 || input.tasks !== void 0) {
         throw new SwarmError("INVALID_NAME", "Parameter 'members' is mutually exclusive with 'name', 'n', and 'tasks'.");
       }
-      if (input.members.length > 16) {
-        throw new SwarmError("INVALID_NAME", "members length must be between 1 and 16.");
-      }
       const seenNames = /* @__PURE__ */ new Set();
       specs = input.members.map((m) => {
         const logicalName = m.name?.trim().toLowerCase() ?? "";
@@ -16601,7 +16617,6 @@ var RosterManager = class {
         throw new SwarmError("INVALID_NAME", "Specify at most one of n or tasks on swarm add.");
       }
       if (input.tasks && input.tasks.length > 0) {
-        if (input.tasks.length > 16) throw new SwarmError("INVALID_NAME", "tasks length must be <= 16.");
         specs = input.tasks.map((slice, idx) => {
           const logicalName = `${baseName}-${idx + 1}`;
           validateLogicalMemberName(logicalName);
@@ -16613,8 +16628,8 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
           };
         });
       } else if (input.n !== void 0 && input.n > 1) {
-        if (!Number.isInteger(input.n) || input.n > 16) {
-          throw new SwarmError("INVALID_NAME", "n must be an integer between 1 and 16.");
+        if (!Number.isSafeInteger(input.n)) {
+          throw new SwarmError("INVALID_NAME", "n must be a positive safe integer.");
         }
         specs = Array.from({ length: input.n }, (_, idx) => {
           const logicalName = `${baseName}-${idx + 1}`;
@@ -16908,6 +16923,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
         failureRecords.push({ entry, reason });
       });
       const succeeded = added.flatMap((r) => r.status === "fulfilled" ? [r.value] : []);
+      const count = workerCount(this.deps.store.listMembers(swarm.swarmId, { includeKilled: false }));
       const startedSummary = succeeded.map((m) => ({
         name: m.name,
         instance_id: m.instance_id,
@@ -16923,6 +16939,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
         const baseDetails = isSwarmError(only.reason) ? only.reason.details : {};
         throw new SwarmError(errorCode, only.entry.message, {
           ...baseDetails,
+          ...count,
           failures: [only.entry],
           added: startedSummary
         });
@@ -16935,12 +16952,14 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
         const detailSummary = failures.map((f) => `${f.name}: [${f.error_code}] ${f.message}`).join("; ");
         const message = `Multiple workers failed to start (${failures.length}): ${detailSummary}`;
         throw new SwarmError(errorCode, message, {
+          ...count,
           failures,
           ...startedSummary.length > 0 ? { added: startedSummary } : {}
         });
       }
       return {
         status: "added",
+        ...count,
         swarm_id: swarm.swarmId,
         board_url: this.deps.getBoardUrl(swarm.swarmId),
         added: succeeded
@@ -17064,7 +17083,6 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
     if (!useAllWorkers && requestedNames.length === 0) {
       throw new SwarmError("INVALID_NAME", "Member name, names, or all_workers=true is required for swarm kill.");
     }
-    if (requestedNames.length > 16) throw new SwarmError("INVALID_NAME", "names length must be between 1 and 16.");
     if (requestedNames.includes(COORDINATOR_LOGICAL_NAME)) {
       throw new SwarmError("PERMISSION_DENIED", "Cannot kill coordinator.");
     }
@@ -17188,7 +17206,6 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
     }
     const targetNames = rawNames && rawNames.length > 0 ? Array.from(new Set(rawNames)) : singleName ? [singleName] : [];
     if (targetNames.length === 0) throw new SwarmError("INVALID_NAME", "Member name or names is required for swarm merge.");
-    if (targetNames.length > 16) throw new SwarmError("INVALID_NAME", "names length must be between 1 and 16.");
     const resolved = await this.resolveCallerContext(caller, { createIfMissing: false });
     if (!resolved.swarm || !resolved.swarm.repoRoot) {
       throw new SwarmError("MEMBER_NOT_FOUND", "Active Git-backed swarm is required for merge.");
@@ -21069,7 +21086,12 @@ async function startSwarmMcpServer(options = {}) {
               lifecycle,
               panel.caller(),
               params.name,
-              panel.prepare(params.name, params.arguments ?? {}),
+              panel.prepare(params.name, params.arguments ?? {}, (message) => {
+                if (progressToken !== void 0) send({
+                  method: "notifications/progress",
+                  params: { progressToken, progress: ++progressStep, message }
+                });
+              }),
               (progress) => {
                 if (progressToken !== void 0) {
                   progressStep += 1;

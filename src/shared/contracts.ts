@@ -326,6 +326,8 @@ export interface SwarmMemberStatusView {
 }
 
 export interface SwarmStatusOutput {
+  worker_count?:number;
+  warning?:string;
   swarm_id: string;
   room_state?: SwarmStatus;
   next_step?: string;
@@ -367,6 +369,8 @@ export interface SwarmAddedMemberView {
 }
 
 export interface SwarmAddOutput {
+  worker_count?:number;
+  warning?:string;
   next_step?:string;
   status: "added";
   swarm_id: string;

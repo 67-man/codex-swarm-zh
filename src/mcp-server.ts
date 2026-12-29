@@ -241,7 +241,10 @@ export async function startSwarmMcpServer(
               lifecycle,
               panel.caller(),
               params.name,
-              panel.prepare(params.name,params.arguments ?? {}),
+              panel.prepare(params.name,params.arguments ?? {},message=>{
+                if(progressToken!==undefined)send({method:"notifications/progress",
+                  params:{progressToken,progress:++progressStep,message}});
+              }),
               (progress) => {
                 if (progressToken !== undefined) {
                   progressStep += 1;

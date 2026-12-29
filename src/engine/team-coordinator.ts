@@ -13,11 +13,11 @@ export const groupName = z.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/
 export const teamName=z.string().trim().min(1).max(36).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 export const groupLabel=z.string().trim().max(16).regex(/^[^\p{Cc}\p{Cf}]*$/u);
 export const shortText=z.string().trim().max(32).regex(/^[^\p{Cc}\p{Cf}]*$/u);
-const group = z.strictObject({name:groupName,members:z.array(name).min(1).max(16)});
+const group = z.strictObject({name:groupName,members:z.array(name).min(1)});
 const assignment = z.strictObject({
   member:name.optional(), group:groupName.optional(), text:z.string().trim().min(1).max(6000),
   summary:shortText.optional().describe("显示在蜜蜂名字下面的当前工作。用 4–10 字动宾短语，如「联调登录接口」。"),
-  after:z.array(z.number().int().positive()).max(24).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
+  after:z.array(z.number().int().positive()).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
 });
 export const teamInput = z.strictObject({
   action:z.enum(["status","enable","organize","assign","pause","resume","resolve","close"]),
@@ -28,7 +28,7 @@ export const teamInput = z.strictObject({
   positions:z.record(name,shortText).optional().describe("每位成员在项目中的简短职位，只在详情展示。"),
   current_work:z.record(name,shortText).optional().describe("更新本轮工作短句，包括 coordinator。仅更新显示，不会派发任务。"),
   roles:z.record(name,z.string().trim().min(1).max(320)).optional().describe("按成员标识更新长期职责，包括 coordinator。"),
-  tasks:z.array(assignment).min(1).max(24).optional().describe("给单人 member 或整个 group 派工。每项仅选一个目标，同一成员按顺序接力。"),
+  tasks:z.array(assignment).min(1).optional().describe("给单人 member 或整个 group 派工。每项仅选一个目标，同一成员按顺序接力。"),
   job:z.number().int().positive().optional(), outcome:z.enum(["retry","accept","cancel"]).optional(),
   expected_head_seq:z.number().int().nonnegative().optional(), confirm_close:z.literal(true).optional()
 });
@@ -229,7 +229,13 @@ export class TeamCoordinator {
             }
             rows.push(batch);
           }
-          if(t.jobs.filter(j=>!terminal(j)).length>64) throw Error("最多保留 64 项未完成任务。");
+          // Limit backlog depth, never the number of people in a group.
+          const depths=new Map<string,number>();
+          for(const job of t.jobs)if(!terminal(job)){
+            const depth=(depths.get(job.owner)??0)+1;
+            if(depth>64)throw Error("同一成员最多保留 64 项未完成任务。");
+            depths.set(job.owner,depth);
+          }
           break;
         }
         case "pause": t.paused=true; break;
@@ -320,8 +326,7 @@ export class TeamCoordinator {
           // queue, another direct handoff or a pause always takes precedence.
           if(j.initial&&j.checkOnDelivery&&!otherMentions&&!t.paused&&!m.lastErrorCode&&
               !t.jobs.some(x=>!terminal(x)&&(x.owner===j.owner||x.predecessors?.some(p=>p.owner===j.owner)))&&
-              !last.mentions.some(x=>x.targetInstanceId!==LEAD&&x.targetInstanceId!==j.owner)&&
-              t.jobs.filter(x=>!terminal(x)).length<64){
+              !last.mentions.some(x=>x.targetInstanceId!==LEAD&&x.targetInstanceId!==j.owner)){
             t.jobs.push({id:t.nextId++,owner:j.owner,batch:j.batch,after:[],state:"queued",summary:"核对交付证据",
               sources:[last.seq],predecessors:[{id:j.id,owner:j.owner,reply:last.seq}],
               text:"对照首轮任务 #"+j.seq+" 与刚才的交付，检查是否有未覆盖的验收条件。仅核对已有成果与证据，遵守首轮全部限制；不写文件、不联网、不重复已做的检查。简短报告证据和未解决项，交回主会话决定后续。"});

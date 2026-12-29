@@ -84,6 +84,10 @@
   #sw-team .tm-effort{font-size:11px;margin-left:auto;color:var(--hint);flex:none}
   #sw-team .tm-task{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--hint)}
   #sw-team .tm-detail{padding:8px 4px 3px;color:var(--hint);max-height:110px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+  #sw-team .tm-warning{display:flex;gap:6px;align-items:center;padding:5px 8px;margin:3px 0 1px;
+    font-size:11px;line-height:1.5;white-space:normal;overflow-wrap:anywhere;background:color-mix(in srgb,#e2a636 11%,transparent);
+    color:light-dark(#83520c,#f8cc87);border-radius:8px}
+  #sw-team .tm-warning svg{flex:none;width:14px;height:14px;stroke:currentColor;stroke-width:1.35;stroke-linecap:round;fill:none}
   #sw-team .tm-note{color:var(--hint);overflow-wrap:anywhere;padding-top:3px}
   #sw-team .tm-empty{margin-right:auto}
   @container (min-width:650px){
@@ -141,7 +145,11 @@
     if(lastRevision!==team?.revision){lastRevision=team?.revision;status=""}
     const members=d.members.filter(m=>m.status!=="retired");
     const people=team?.roster??members.map(m=>({...m,instance_id:m.agent_id||m.name,state:m.status==="active"?"working":m.status}));
-    const mark=JSON.stringify([d.room,disabled,d.empty,d.title,d.profile_editor,team?.team_name,team?.group_label,team?.revision,team?.paused,team?.groups,people,
+    // This is a room-wide, passive warning. Filtering or folding the roster
+    // never changes the count, posts a message, or starts an extra turn.
+    const workerCount=d.worker_count??people.filter(m=>m.name!=="coordinator"&&m.status!=="retired").length;
+    const warning=disabled||d.empty?"":d.warning??(workerCount>3?"已有 "+workerCount+" 名 worker，并行工作可能加快额度消耗。":"");
+    const mark=JSON.stringify([d.room,disabled,d.empty,warning,d.title,d.profile_editor,team?.team_name,team?.group_label,team?.revision,team?.paused,team?.groups,people,
       members.map(m=>[m.name,m.effort,m.reported_effort,m.model]),folded,selected,detail,status,!!window.SwarmHive?.beeSrc]);
     if(previous===mark)return;
     previous=mark;
@@ -157,7 +165,18 @@
     };
     const restore=root.querySelector(".tm-names")?.scrollTop||0;
     const top=el("div","tm-top");
+    const prior=root.querySelector(".tm-warning");
     root.replaceChildren(top);
+    if(warning){
+      const note=prior||el("div","tm-warning");
+      note.setAttribute("role","status");
+      note.title="统计当前蜂群在队的 worker，包含待命成员，不含主 Agent。实际并发取决于同时工作的成员数。";
+      if(!prior){
+        note.innerHTML='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.8 2.5a1.4 1.4 0 0 1 2.4 0l5.3 9.3a1.4 1.4 0 0 1-1.2 2.1H2.7a1.4 1.4 0 0 1-1.2-2.1zM8 6v3.4M8 11.6v.1"/></svg>';
+        note.append(el("span","",warning));
+      }else if(note.lastChild.textContent!==warning)note.lastChild.textContent=warning;
+      root.append(note);
+    }
     const start=()=>btn("打开蜂群",e=>ask(e,"打开蜂群，按当前目标分工并保留这支团队。"));
     if(d.empty){
       top.append(el("span","tm-empty","本对话还没有团队"),start());

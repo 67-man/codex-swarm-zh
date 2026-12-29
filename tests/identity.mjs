@@ -43,3 +43,21 @@ test("both panel variants expose a labeled inline sidebar control",()=>{
     assert(load(f).includes("ui/request-display-mode"));assert(load(f).includes("收起侧边栏"));
   }
 });
+test("large rosters wrap down the board without cutting off a bee",()=>{
+  const window={SwarmProfile:{},innerHeight:560};
+  const document={createElement(){return {}},head:{append(){}}};
+  runInNewContext(load("comb.js"),{window,document});
+  for(const count of [5,6,7,9,17,18,33,66,101]){
+    for(const width of [213,235,287,319,433,450,565,704,1056,1600]){
+      const g=window.SwarmComb.layout(count,width);
+      assert.equal(g.centers.length,count);
+      for(const [i,p] of g.centers.entries()){
+        assert(p.x>=g.w/2 && p.x+g.w/2<=width);
+        assert(p.y>=g.h/2 && p.y+g.h/2<=g.height);
+        for(const q of g.centers.slice(0,i)){
+          assert(Math.hypot(p.x-q.x,p.y-q.y)>=g.pitch-.001);
+        }
+      }
+    }
+  }
+});

@@ -39,7 +39,7 @@ description: 蜂群（风群）持续团队、子代理、worker 分组协作与
 - 新任务用 open_board 传入 project（当前绝对路径）、title（总目标）、model（当前 Codex 模型 ID），记录 room。已有团队先查 swarm(action="status") 和 read_board，核对房间、成员身份、线程和进度。需要重开卡片时向 open_board 传同一个 project 和 room，不能把历史记录当作活动团队。不要再建一组做相同的工作。
 - 用 panel_status 确认同一房间 ready=true 后才新增成员。卡片暂时隐藏时不等于工作中断，先查已有成员状态与回帖。不要手工调用仅供界面使用的 view_state。缺工具、房间只读或未连接时如实说明，保留现有进度，继续能独立完成的工作。
 - 用户只看面板或使用 board 时复用已知的 room 和 project，不派工。不确定房间时请用户选择，不要猜测。历史视图只读。inline 是内联，fullscreen 是宿主展开模式，都不能证明用户实际看到它。
-- 协作会消耗额外模型额度。按用户或适用的默认协作规则分工，控制人数和轮次。目标不明时先澄清，不为凑人数开线程。
+- 协作会消耗额外模型额度。按用户指定的人数和授权分工。未指定人数时按实际需要安排，不为凑数增加并发。只要看到人数警告，不需要减员、拆小批次或再次询问用户。目标不明时先澄清，不为凑人数开线程。
 
 ## 思考强度
 
@@ -50,7 +50,7 @@ description: 蜂群（风群）持续团队、子代理、worker 分组协作与
 
 ## 实际协作
 
-1. 用 swarm(action="add", members=[{summary:"检查实现",brief:"负责范围、首轮工作、验收标准和限制",next_steps:[{summary:"验证边界",text:"用前一步结论逐项核对输入边界，报告证据和遗漏"}],sandbox:"read-only"},{summary:"独立复验",brief:"对另一模块单独取证并核对结果",verifier:true}]) 创建需要的成员，按实际人数调整。根据返回的名字用 swarm(action="title", plan={goal:{title:"总目标"},tasks:{alice:"检查实现和边界",ben:"独立复验"}}) 记录分工。最多三个。默认只读，仅在任务授权写入时用 workspace-write，并限定不交叉的 owned_paths 或独立 Git 工作区。同步用户的浏览器、网络、数据和操作限制。不得覆盖未提交修改。
+1. 用 swarm(action="add", members=[{summary:"检查实现",brief:"负责范围、首轮工作、验收标准和限制",next_steps:[{summary:"验证边界",text:"用前一步结论逐项核对输入边界，报告证据和遗漏"}],sandbox:"read-only"},{summary:"独立复验",brief:"对另一模块单独取证并核对结果",verifier:true}]) 创建需要的成员，按实际人数调整。根据返回的名字用 swarm(action="title", plan={goal:{title:"总目标"},tasks:{alice:"检查实现和边界",ben:"独立复验"}}) 记录分工。插件不设 worker 人数上限，已有成员加新增成员超过 3 名时只提示可能增加并发和额度消耗。主会话不占名额，待命成员也计入。提示不阻止派工，不需要确认，也不要反复提醒。默认只读，仅在任务授权写入时用 workspace-write，并限定不交叉的 owned_paths 或独立 Git 工作区。同步用户的浏览器、网络、数据和操作限制。不得覆盖未提交修改。
 2. 协调者并行推进自己的部分，成员在范围内主动做完实现、验证和修正。用 post_message 更新共享板，有行动要求才 @成员名。请成员把阶段成果交给下一位处理者或 @coordinator，修复后回原复核人。用户单独指挥一人时用 direct_message(room,name,text)，不要把原文发到共享板。
 3. 用 read_board(since=实际已读序号,channel="*") 增量读取，分页时按实际读到的末条续读。需要边做边收结果时用 swarm_wait(since=实际已读序号,wait_until="mention")，汇总时用 wait_until="all_idle"。超时或 lease_renew_needed 后查增量和 status，仍在进行就继续等，不重复派发。added 只表示已受理，waiting 只表示待命。
 4. **每轮主动接续。** 对照总目标和证据核对缺口。有人先完成就安排下一项有价值的工作，不必等所有人。用 post_message(kind="review",text="@Alice 按 #12 修正边界情况，复测后交给原复核人") 唤醒原线程，再让原复核员检查整合结果。只读成员发现问题交回有权限的人。若用户仅给一个成员，协调者承担独立复核。不要反复索要“继续”，不要用空消息维持活跃。

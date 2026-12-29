@@ -442,6 +442,73 @@ async function boardTeam(t,n=3){
  };
  return {...base,panel,rpc,read,edit,first};
 }
+async function workerBatchFixture(t){
+ const {runner,store,calls}=suite(t,0);
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,true);
+ const panel=new NativePanel(store,runner,caller.bridgeSessionId,caller.codexThreadId);
+ panel.bindHost(caller.codexThreadId);
+ let n=0;
+ runner.roster.deps.batchTurnStaggerMs=0;
+ runner.roster.deps.workspaces.prepareWorkspace=async()=>({workspacePath:project,gitBranch:null});
+ runner.workerTransport.spawnOrFork=async()=>({threadId:"mock-worker-"+(++n)});
+ runner.workerTransport.resolveSkillInputs=async()=>[];
+ const notes=[];
+ const read=async()=> (await panel.special("view_state",{room:sid,mode:"inline"})).structuredContent;
+ const add=async count=>{
+   const request={action:"add",members:Array.from({length:count},(_,i)=>({brief:"fixture "+i,next_steps:[]}))};
+   const args=panel.prepare("swarm",request,text=>notes.push(text));
+   return runner.handleSwarmTool(panel.caller(),parseSwarmToolInput(args));
+ };
+ return {runner,store,calls,read,add,notes,panel};
+}
+test("the fourth retained worker warns without confirmation or a board post, including across batches",async t=>{
+ const {runner,store,calls,read,add,notes,panel}=await workerBatchFixture(t);
+ await assert.rejects(add(4),/PANEL_NOT_CONNECTED/);
+ const empty=await read();
+ assert.equal(empty.worker_count,0);assert.equal(empty.warning,undefined);
+ const first=await add(3);
+ assert.equal(first.worker_count,3);assert.equal(first.warning,undefined);
+ assert.equal((await read()).warning,undefined);assert.equal(notes.length,0);
+ for(const m of first.added)store.updateMemberRuntime(sid,m.instance_id,{runState:"waiting",activeTurnId:null});
+ const fourth=await add(1);
+ assert.equal(fourth.status,"added");assert.equal(fourth.worker_count,4);
+ assert.match(fourth.warning,/4 名 worker.*额度/);
+ assert.equal(notes.length,1);assert.match(notes[0],/4 名 worker/);
+ const view=await read();
+ assert.equal(view.warning,fourth.warning);assert.equal(view.members.length,5);
+ assert.equal(view.posts.length,4);assert(view.posts.every(p=>p.kind==="brief"));
+ const team=(await panel.special("team_mode",{action:"status"})).structuredContent;
+ assert.equal(team.worker_count,4);assert.equal(team.warning,fourth.warning);
+ assert.equal((await runner.handleSwarmTool(caller,{action:"status"})).warning,fourth.warning);
+ assert.equal(calls.filter(c=>c.method==="turn/start").length,4);
+ store.markMemberKilled({swarmId:sid,instanceId:fourth.added[0].instance_id,archiveRef:null});
+ const back=await read();assert.equal(back.worker_count,3);assert.equal(back.warning,undefined);
+});
+test("single additions above 3 and 16 keep every requested worker and original guards",async t=>{
+ const {read,add,notes,panel,store}=await workerBatchFixture(t);
+ await read();
+ const four=await add(4);assert.equal(four.added.length,4);assert.match(four.warning,/4 名 worker/);
+ const rest=await add(17);
+ assert.equal(rest.added.length,17);assert.equal(rest.worker_count,21);assert.equal(notes.length,2);
+ assert.equal(new Set([...four.added,...rest.added].map(m=>m.name)).size,21);
+ assert.match((await read()).warning,/21 名 worker/);
+ assert.throws(()=>panel.prepare("swarm",{action:"add",members:[{brief:"unsafe",sandbox:"danger-full-access"}]}),/full access/);
+ assert.throws(()=>panel.prepare("swarm",{action:"add",members:[]}),/members/);
+ store.updateMemberRuntime(sid,four.added[0].instance_id,{lastErrorCode:"unauthorized",runState:"stopped",activeTurnId:null});
+ await assert.rejects(add(1),/认证/);assert.equal(notes.length,2);
+});
+test("a large group may receive one assignment per worker, independently of the per-worker backlog guard",async t=>{
+ const {team,act,rpc,calls}=await boardTeam(t,65);
+ const members=team().roster.slice(1).map(m=>m.name);
+ await act("pause");
+ const change=fields=>rpc("team_mode",{room:sid,revision:team().revision,...fields});
+ await change({action:"organize",groups:[{name:"校对",members}]});
+ await change({action:"assign",tasks:[{group:"校对",text:"检查各自负责的章节"}]});
+ assert.equal(team().tasks.length,65);assert.equal(new Set(team().tasks.map(j=>j.owner)).size,65);
+ await assert.rejects(change({action:"assign",tasks:Array.from({length:64},()=>({member:members[0],text:"重复任务"}))}),/同一成员/);
+ assert.equal(team().tasks.length,65);assert.equal(calls.length,0);
+});
+
 test("a team name persists independently of goals and classifications can be freely named",async t=>{
  const {first,read,rpc,store,runner,team,calls,history}=await boardTeam(t);
  assert.match(first.team.team_name,/^[A-Za-z]+ [A-Za-z]+$/);
