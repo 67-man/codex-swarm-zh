@@ -11,7 +11,7 @@ import { resolveCodexBinary } from '../build/protocol/binary-resolver.js';
 import { workerHome } from '../build/protocol/worker-environment.js';
 import { AUTH_NOTICE, authException, authError, isWorkerAuthFailure } from '../build/shared/worker-auth.js';
 import { NativePanel } from '../build/native-panel.js';
-import {displayName,nextWorkerName} from '../build/shared/worker-name.js';
+import {memberLabel} from '../build/shared/worker-name.js';
 import {parseSwarmToolInput} from '../build/mcp/tool-schemas.js';
 const project=process.cwd(),sid="77777777-3333-4444-bbbb-222222222222";
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -155,33 +155,67 @@ test("no access to recovery from history, disconnected board or without positive
  assert.equal(calls.length,0);
 });
 
-test("automatic English worker names reserve explicit names and keep a reviewer's sandbox",async t=>{
+test("the coordinator supplies every name and department, including Chinese handles and read-only reviewers",async t=>{
  const {runner,store}=suite(t,0);
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"独立团队",groupLabel:"制作环节"});
  let number=0;
  runner.roster.deps.workspaces.prepareWorkspace=async()=>({workspacePath:project,gitBranch:null});
  runner.workerTransport.spawnOrFork=async()=>({threadId:"bound-"+(++number)});
  runner.workerTransport.resolveSkillInputs=async()=>[];
- const add=members=>runner.handleSwarmTool(caller,parseSwarmToolInput({action:"add",members}));
- const a=await add([{brief:"first",sandbox:"read-only"},{name:"Alice",brief:"custom",sandbox:"read-only"},
-   {brief:"audit",verifier:true,sandbox:"workspace-write"}]);
- assert.deepEqual(a.added.map(m=>m.name),["ben","alice","charlie"]);
+ const add=async members=>runner.handleSwarmTool(caller,parseSwarmToolInput({action:"add",members}));
+ const first={name:"Zephyr",group:"设计",brief:"first",sandbox:"read-only",next_steps:[]};
+ await assert.rejects(add([first,{brief:"missing",group:"组"}]),/name/);
+ await assert.rejects(add([first,{name:"Rill",brief:"missing"}]),/group/);
+ await assert.rejects(add([first,{...first,name:"ZEPHYR"}]),/Duplicate/);
+ await assert.rejects(add(Array.from({length:17},(_,i)=>({...first,name:"case"+i,group:"组"+i}))),/16/);
+ assert.throws(()=>parseSwarmToolInput({action:"add",name:"auto",n:3,brief:"no generated workers"}));
+ assert.equal(number,0);
+ const a=await add([first,{...first,name:"小满",brief:"custom"},{...first,name:"Astra",group:"校对",verifier:true,sandbox:"workspace-write"}]);
  assert.equal(a.added.at(-1).sandbox,"read-only");
- assert.deepEqual(a.added.map(m=>displayName(m.name)),["Ben","Alice","Charlie"]);
- assert.equal(store.initialBrief(sid,"alice#1"),"@alice custom");
+ assert.deepEqual(a.added.map(m=>m.display_name),["Zephyr","小满","Astra"]);
+ assert.deepEqual(a.added.map(m=>m.group),["设计","设计","校对"]);
+ assert.match(a.added[1].name,/^w-[a-f0-9]{20}$/);
+ const team=runner.teams.describeRoom(sid);
+ assert.equal(team.team_name,"独立团队");assert.equal(team.group_label,"制作环节");
+ assert.deepEqual(team.groups,[{name:"设计",members:["zephyr",a.added[1].name]},{name:"校对",members:["astra"]}]);
+ const person=store.getActiveMemberByName(sid,"小满");
+ assert.equal(memberLabel(person),"小满");
+ assert.equal(person.instanceId,a.added[1].instance_id);
+ assert.equal(memberLabel({logicalName:"historic"},"Historic"),"Historic");
+ assert.equal(memberLabel({logicalName:"historic"},"Other"),"historic");
  const router=new MentionRouter(store);
- assert.deepEqual(router.extractMentionTokens("@Alice @alice @Charlie").names,["alice","charlie"]);
- assert.equal(displayName("existing-alias"),"existing-alias");
- const used=new Set(["alice","ben","charlie"]);
- assert.equal(new Set(Array.from({length:35},()=>nextWorkerName(used))).size,35);
- await assert.rejects(add([{name:"ALICE",brief:"invalid"}]),/already active/);
+ assert.deepEqual(router.extractMentionTokens("@Zephyr @zephyr @Astra").names,["zephyr","astra"]);
+ await assert.rejects(add([{...first,name:"ZEPHYR"}]),/already active/);
+ await add([{...first,name:"Glen"}]);
+ assert.equal(runner.teams.describeRoom(sid).groups[0].members.at(-1),"glen");
+ store.markMemberKilled({swarmId:sid,instanceId:"glen#1",archiveRef:null});
+ const replacement=await add([{...first,name:"Glen",group:null}]);
+ assert.equal(replacement.added[0].instance_id,"glen#2");
+ assert.equal(replacement.added[0].display_name,"Glen");
+ assert.equal(replacement.added[0].group,null);
 });
 
 test("one continuous team per host conversation; opening history never upgrades a legacy room",async t=>{
  const {runner,store,calls}=suite(t,0);
  runner.roster.deps.workspaces.detectGitRepoRoot=async()=>null;
- const open={project,title:"Test",model:"test-only"};
+ const open={project,title:"Test",model:"test-only",user_requested:true,team_name:"Freeform",group_label:"职能"};
  const lead=new NativePanel(store,runner,"own","another-thread");
+ await assert.rejects(lead.special("open_board",{...open,user_requested:undefined}),/SWARM_EXPLICIT_REQUEST_REQUIRED/);
+ await assert.rejects(lead.special("open_board",{...open,team_name:undefined}),/TEAM_NAME_REQUIRED/);
+ await assert.rejects(lead.special("open_board",{...open,team_mode:true,user_requested:undefined}),/SWARM_EXPLICIT_REQUEST_REQUIRED/);
+ assert.equal(store.findLatestSwarmByCoordinatorThread("another-thread"),null);
+ assert((await lead.special("team_board",{})).structuredContent.empty);
  const fresh=(await lead.special("open_board",open)).structuredContent;
+ assert.equal(fresh.team.team_name,open.team_name);
+ await assert.rejects(lead.special("open_board",{project}),/SWARM_EXPLICIT_REQUEST_REQUIRED/);
+ assert.equal((await lead.special("open_board",{project,room:fresh.room})).structuredContent.room,fresh.room);
+ assert.equal(fresh.team.group_label,open.group_label);
+ assert.deepEqual((await lead.special("team_context",{session_id:"another-thread"})).structuredContent,{});
+ assert.equal((await lead.special("open_board",{...open,team_name:"Ignore"})).structuredContent.team.team_name,open.team_name);
+ for(const action of ["enable","assign","resume"]){
+   await assert.rejects(lead.special("team_mode",{action,room:fresh.room,revision:fresh.team.revision}),/SWARM_EXPLICIT_REQUEST_REQUIRED/);
+ }
+ assert.throws(()=>lead.prepare("swarm",{action:"add",members:[]}),/SWARM_EXPLICIT_REQUEST_REQUIRED/);
  assert.equal(fresh.team.enabled,true);assert.equal(fresh.team.roster.length,1);
  assert.equal((await lead.special("team_mode",{action:"status"})).structuredContent.room,fresh.room);
  await assert.rejects(lead.special("open_board",{...open,team_mode:false}));
@@ -200,7 +234,7 @@ test("synchronous rejection at the first turn/start retains the row, thread and 
  runner.workerTransport.spawnOrFork=async()=>({threadId:"synthetic-bound-thread"});
  runner.workerTransport.resolveSkillInputs=async()=>[];
  mock.request=async method=>{invoked.push(method);if(method==="turn/start")throw new Error("HTTP 401 DUMMY_ONLY");throw Error("unexpected RPC")};
- await assert.rejects(runner.handleSwarmTool(caller,{action:"add",members:[{name:"member1",brief:"small test",sandbox:"read-only"}]}),/认证失败/);
+ await assert.rejects(runner.handleSwarmTool(caller,{action:"add",members:[{name:"member1",group:null,brief:"small test",sandbox:"read-only"}]}),/认证失败/);
  const m=store.getActiveMemberByName(sid,"member1");
  assert.equal(m.runState,"stopped");assert.equal(m.threadId,"synthetic-bound-thread");
  assert.equal(m.lastErrorCode,"unauthorized");assert.deepEqual(invoked,["turn/start"]);
@@ -414,7 +448,7 @@ async function resident(t,n=2) {
  const fixture=suite(t,n);
  const {runner,finish,store,get}=fixture;
  for(let i=1;i<=n;i++) await finish(i,"completed");
- runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,true);
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"Fixture Studio"});
  const team=()=>runner.teams.describeRoom(sid);
  const act=(action,fields={})=>runner.changeTeam(sid,{action,room:sid,revision:team().revision,...fields});
  const postResult=async(i,options={})=>{
@@ -444,7 +478,7 @@ async function boardTeam(t,n=3){
 }
 async function workerBatchFixture(t){
  const {runner,store,calls}=suite(t,0);
- runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,true);
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"Fixture Studio"});
  const panel=new NativePanel(store,runner,caller.bridgeSessionId,caller.codexThreadId);
  panel.bindHost(caller.codexThreadId);
  let n=0;
@@ -455,7 +489,7 @@ async function workerBatchFixture(t){
  const notes=[];
  const read=async()=> (await panel.special("view_state",{room:sid,mode:"inline"})).structuredContent;
  const add=async count=>{
-   const request={action:"add",members:Array.from({length:count},(_,i)=>({brief:"fixture "+i,next_steps:[]}))};
+   const request={action:"add",user_requested:true,members:Array.from({length:count},(_,i)=>({name:"fixture"+(n+i),group:"检查",brief:"fixture "+i,next_steps:[]}))};
    const args=panel.prepare("swarm",request,text=>notes.push(text));
    return runner.handleSwarmTool(panel.caller(),parseSwarmToolInput(args));
  };
@@ -492,8 +526,8 @@ test("single additions above 3 and 16 keep every requested worker and original g
  assert.equal(rest.added.length,17);assert.equal(rest.worker_count,21);assert.equal(notes.length,2);
  assert.equal(new Set([...four.added,...rest.added].map(m=>m.name)).size,21);
  assert.match((await read()).warning,/21 名 worker/);
- assert.throws(()=>panel.prepare("swarm",{action:"add",members:[{brief:"unsafe",sandbox:"danger-full-access"}]}),/full access/);
- assert.throws(()=>panel.prepare("swarm",{action:"add",members:[]}),/members/);
+ assert.throws(()=>panel.prepare("swarm",{action:"add",user_requested:true,members:[{brief:"unsafe",sandbox:"danger-full-access"}]}),/full access/);
+ assert.throws(()=>panel.prepare("swarm",{action:"add",user_requested:true,members:[]}),/members/);
  store.updateMemberRuntime(sid,four.added[0].instance_id,{lastErrorCode:"unauthorized",runState:"stopped",activeTurnId:null});
  await assert.rejects(add(1),/认证/);assert.equal(notes.length,2);
 });
@@ -501,7 +535,7 @@ test("a large group may receive one assignment per worker, independently of the 
  const {team,act,rpc,calls}=await boardTeam(t,65);
  const members=team().roster.slice(1).map(m=>m.name);
  await act("pause");
- const change=fields=>rpc("team_mode",{room:sid,revision:team().revision,...fields});
+ const change=fields=>rpc("team_mode",{room:sid,revision:team().revision,user_requested:true,...fields});
  await change({action:"organize",groups:[{name:"校对",members}]});
  await change({action:"assign",tasks:[{group:"校对",text:"检查各自负责的章节"}]});
  assert.equal(team().tasks.length,65);assert.equal(new Set(team().tasks.map(j=>j.owner)).size,65);
@@ -511,7 +545,7 @@ test("a large group may receive one assignment per worker, independently of the 
 
 test("a team name persists independently of goals and classifications can be freely named",async t=>{
  const {first,read,rpc,store,runner,team,calls,history}=await boardTeam(t);
- assert.match(first.team.team_name,/^[A-Za-z]+ [A-Za-z]+$/);
+ assert.equal(first.team.team_name,"Fixture Studio");
  const before=history().length;
  const out=await rpc("edit_team",{room:sid,revision:first.team.revision,team_name:"晚风剧场",group_label:"制作环节"});
  assert.equal(out.saved,true);
@@ -551,7 +585,7 @@ test("Chinese renames are atomic and route from both names to the same original 
  assert.deepEqual(resolve("@小雨，请核对 @member1 的结果").map(x=>x.member.threadId),[original.threadId]);
  assert.equal(resolve("参考 "+String.fromCharCode(96)+"@小雨"+String.fromCharCode(96)+" 和 a@小雨.com").length,0);
  await rpc("team_mode",{action:"organize",room:sid,revision:team().revision,positions:{"小雨":"美术指导"}});
- await rpc("team_mode",{action:"assign",room:sid,revision:team().revision,tasks:[{member:"小雨",summary:"整理图标",text:"整理图标并提交资产清单。"}]});
+ await rpc("team_mode",{action:"assign",user_requested:true,room:sid,revision:team().revision,tasks:[{member:"小雨",summary:"整理图标",text:"整理图标并提交资产清单。"}]});
  assert.equal(team().roster[1].current_work,"整理图标");
  await postResult(1);
  await edit(1,{name:"Daisy",groups:["剪辑"]});
@@ -723,7 +757,7 @@ test("closing is guarded, archives history and prevents accidental automatic reg
  assert.equal(store.getSwarm(sid).status,"ARCHIVED");
  assert.equal(store.teamForThread(caller.codexThreadId),null);
  assert(!calls.some(c=>["thread/delete","turn/interrupt"].includes(c.method)));
- assert.throws(()=>runner.teams.claim(sid,caller.codexThreadId,"new",true),/TEAM_SCOPE/);
+ assert.throws(()=>runner.teams.claim(sid,caller.codexThreadId,"new",{name:"New team"}),/TEAM_SCOPE/);
 });
 
 test("early model replies before turn/start RPC returns advance once without replaying the old assignment",async t=>{

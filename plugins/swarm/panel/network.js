@@ -132,10 +132,29 @@
     if(!selected&&!full)for(const g of groups){
       const all=workers.filter(m=>g.members.includes(m.name));
       const items=all.filter(m=>unassigned.delete(m));
-      pack(g.name,items,items.length!==all.length||all.length>2||all.length>1&&workers.length>6,all);
+      // Keep small disjoint departments expanded so their people and internal
+      // exchanges remain visible in the overview. Shared staff are never cloned.
+      const shared=all.some(m=>groups.some(other=>other!==g&&other.members.includes(m.name)));
+      pack(g.name,items,items.length!==all.length||all.length>(shared?2:3)||all.length>1&&workers.length>6,all);
     }
     for(const m of unassigned)pack("",[m]);
     return {packs,faces,index};
+  }
+  // Classify recorded endpoints against the current roster. A shared member
+  // belongs to every assigned group. Membership alone creates no traffic.
+  function relation(event,labels,focus=""){
+    const a=labels(event.from),b=labels(event.to);
+    if(event.from===lead||event.to===lead){
+      const scope=event.from===lead?b:a;
+      const group=scope.includes(focus)?focus:scope[0];
+      return {kind:"lead",a:event.from===lead?"":group,b:event.to===lead?"":group,
+        detail:group?"指挥官与"+group:""};
+    }
+    const shared=a.filter(g=>b.includes(g));
+    const same=shared.includes(focus)?focus:shared[0];
+    if(same)return {kind:"within",a:same,b:same,detail:same+" · 组内协作"};
+    if(a.length&&b.length)return {kind:"cross",a:a[0],b:b[0],detail:"跨组 · "+a[0]+" → "+b[0]};
+    return {kind:"direct",a:a[0],b:b[0],detail:""};
   }
   function traffic(frames,index){
     const pairs=new Map();
@@ -149,5 +168,5 @@
     }
     return pairs;
   }
-  window.SwarmNetwork=Object.freeze({scene,traffic,history,lines,links,title,types,classify,summary,order,pair});
+  window.SwarmNetwork=Object.freeze({scene,relation,traffic,history,lines,links,title,types,classify,summary,order,pair});
 })();

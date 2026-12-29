@@ -94,6 +94,9 @@
   #sw-team .tm-name{color:var(--ink);font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis}
   #sw-team .tm-effort{font-size:11px;margin-left:auto;color:var(--hint);flex:none}
   #sw-team .tm-task{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--hint)}
+  #sw-team .tm-affiliation .tm-tag{color:var(--team-ink);font-weight:550}
+  #sw-team .tm-affiliation .tm-tag:before{content:"";display:inline-block;width:5px;height:5px;margin-right:4px;
+    vertical-align:2px;border-radius:50%;background:currentColor}
   #sw-team .tm-affiliation{grid-column:1/-1;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
     font-size:10.5px;font-weight:500;color:var(--hint);opacity:.9}
   #sw-team .tm-summary{min-width:0}
@@ -271,7 +274,14 @@
       copy.append(who,el("span","tm-task",activity));
       const labels=window.SwarmScope.labels(m.name);
       if(!selected&&labels.length){
-        const line=el("span","tm-affiliation",labels.join(" · "));line.title=line.textContent;copy.append(line);
+        const line=el("span","tm-affiliation");
+        labels.forEach((label,i)=>{
+          if(i)line.append(" · ");
+          const tag=el("span","tm-tag",label);
+          tag.style.setProperty("--team-ink",window.SwarmScope.tone(label));
+          line.append(tag);
+        });
+        line.title=line.textContent;copy.append(line);
       }card.append(face,copy);
       card.title="@"+address+" · "+statusText+"\n"+task+"\n"+effort.title+(d.profile_editor?"\n点击查看与编辑":"");
       card.setAttribute("aria-label",card.title);grid.append(card);

@@ -233,7 +233,8 @@ export interface MonitorAlertRecord {
 export interface SwarmAddMemberSpec {
   summary?:string;
   next_steps?:Array<{summary:string;text:string}>;
-  name?: string;
+  name: string;
+  group: string | null;
   verifier?: boolean;
   brief: string;
   fork?: string;
@@ -250,17 +251,15 @@ export interface SwarmAddMemberSpec {
 
 export interface SwarmToolInput {
   action: SwarmAction;
+  user_requested?: true;
   name?: string;
   names?: string[];
   members?: SwarmAddMemberSpec[];
   all_workers?: boolean;
-  brief?: string;
   fork?: string;
   workspace?: WorkspaceMode;
   sandbox?: SandboxMode;
   owned_paths?: string[];
-  n?: number;
-  tasks?: string[];
   channels?: string[];
   skills?: string[];
   mcp_allowlist?: string[];
@@ -357,6 +356,8 @@ export interface SwarmModelsOutput {
 
 export interface SwarmAddedMemberView {
   instance_id: string;
+  display_name: string;
+  group: string | null;
   name: string;
   generation: number;
   thread_id: string;

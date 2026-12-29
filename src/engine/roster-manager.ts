@@ -9,8 +9,7 @@ import {
   COORDINATOR_INSTANCE_ID,
   COORDINATOR_LOGICAL_NAME,
   MAIN_CHANNEL_NAME,
-  inferDefaultSandboxMode,
-  validateLogicalMemberName
+  inferDefaultSandboxMode
 } from "../shared/constants.js";
 import type {
   CallerContext,
@@ -47,7 +46,8 @@ import {
 import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
 import { pinnedMessages } from "./board-engine.js";
-import { addresses, memberLabel, nextWorkerName, validateHandle } from "../shared/worker-name.js";
+import { addresses, memberLabel, validateHandle } from "../shared/worker-name.js";
+import {groupName} from "../shared/team.js";
 import {onRoster,workerCount} from "../shared/worker-count.js";
 import { isTerminalReviewConfirmation } from "./deterministic-monitor.js";
 import type {TeamInput,TeamCoordinator} from "./team-coordinator.js";
@@ -107,7 +107,7 @@ function readTopLevelCodexConfigModel(codexHome?: string): {
 }
 
 export interface RosterManagerDeps {
-  onRosterChanged?: (room:string,briefs:Map<string,string>)=>void;
+  onRosterChanged?: TeamCoordinator["syncRoster"];
   onFirstAssignments?: TeamCoordinator["startAssignments"];
   store: SwarmStore;
   appServer: IAppServerClient;
@@ -155,13 +155,13 @@ export class RosterManager {
     }));
   }
 
-  public toMemberStatusView(m: MemberRecord, includeWakeDetails: boolean, web = false): SwarmMemberStatusView {
+  public toMemberStatusView(m: MemberRecord, includeWakeDetails: boolean, web = false, savedName?:string): SwarmMemberStatusView {
     const retained = m.role==="worker" && !m.lastErrorCode && m.runState==="stopped"
       ? this.deps.store.teamState(m.swarmId) : null;
     const view: SwarmMemberStatusView = {
       instance_id: m.instanceId,
       name: m.logicalName,
-      display_name:memberLabel(m),
+      display_name:memberLabel(m,savedName),
       generation: m.generation,
       role: m.role,
       parent: m.parentInstanceId,
@@ -206,7 +206,8 @@ export class RosterManager {
     const freshSwarm = this.deps.store.getSwarm(swarm.swarmId) ?? swarm;
     const raw=this.deps.store.listMembers(freshSwarm.swarmId, { includeKilled: true });
     const roster=freshSwarm.status==="ACTIVE"?raw.filter(onRoster):raw;
-    const members=roster.map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
+    const saved=this.deps.store.teamState(freshSwarm.swarmId)?.names;
+    const members=roster.map((m) => this.toMemberStatusView(m, includeWakeDetails, web,saved?.[m.instanceId]));
     return {
       ...workerCount(raw),
       swarm_id: freshSwarm.swarmId,
@@ -673,6 +674,7 @@ export class RosterManager {
     interface ResolvedAddSpec {
       logicalName: string;
       displayName?:string;
+      group:string|null;
       summary?:string;
       nextSteps?:Array<{summary:string;text:string}>;
       verifier?: boolean;
@@ -689,70 +691,39 @@ export class RosterManager {
       effort?: EffortLevel;
     }
 
-    let specs: ResolvedAddSpec[];
-    if (input.members && input.members.length > 0) {
-      if (input.name !== undefined || input.n !== undefined || input.tasks !== undefined) {
-        throw new SwarmError("INVALID_NAME", "Parameter 'members' is mutually exclusive with 'name', 'n', and 'tasks'.");
-      }
-      const seenNames = new Set<string>();
-      specs = input.members.map((m) => {
-        const logicalName = m.name?.trim().toLowerCase() ?? "";
-        if (m.name!==undefined) validateHandle(logicalName);
-        if (logicalName && seenNames.has(logicalName)) {
-          throw new SwarmError("NAME_ALREADY_ACTIVE", `Duplicate member name "${logicalName}" in batch add.`, { name: logicalName });
-        }
-        seenNames.add(logicalName);
-        const briefText = m.brief?.trim();
-        if (!briefText) throw new SwarmError("INVALID_NAME", `Member "${logicalName}" in 'members' requires a non-empty brief.`);
-        return {
-          logicalName:/^\p{Script=Han}/u.test(logicalName)?"":logicalName,
-          displayName:/^\p{Script=Han}/u.test(logicalName)||m.name!==logicalName?m.name:undefined,
-          verifier:m.verifier,summary:m.summary,nextSteps:m.next_steps,
-          briefText,
-          forkSource: m.fork?.trim() || undefined,
-          workspaceMode: m.workspace,
-          sandbox: m.sandbox,
-          ownedPaths: m.owned_paths,
-          channels: m.channels,
-          skills: m.skills,
-          mcpAllowlist: m.mcp_allowlist,
-          model: m.model?.trim() || undefined,
-          modelProvider: m.model_provider,
-          effort: m.effort
-        };
-      });
-    } else {
-      const baseName = input.name?.trim();
-      if (!baseName) throw new SwarmError("INVALID_NAME", "Worker name is required for swarm add.");
-      const sharedBrief = input.brief?.trim();
-      if (!sharedBrief) throw new SwarmError("INVALID_NAME", "Worker brief is required for swarm add.");
-      if (input.n !== undefined && input.tasks !== undefined) {
-        throw new SwarmError("INVALID_NAME", "Specify at most one of n or tasks on swarm add.");
-      }
-
-      if (input.tasks && input.tasks.length > 0) {
-        specs = input.tasks.map((slice, idx) => {
-          const logicalName = `${baseName}-${idx + 1}`;
-          validateLogicalMemberName(logicalName);
-          return {
-            logicalName,
-            briefText: `${sharedBrief}\n\nAssigned slice (${idx + 1}/${input.tasks!.length}): ${slice}`
-          };
-        });
-      } else if (input.n !== undefined && input.n > 1) {
-        if (!Number.isSafeInteger(input.n)) {
-          throw new SwarmError("INVALID_NAME", "n must be a positive safe integer.");
-        }
-        specs = Array.from({ length: input.n }, (_, idx) => {
-          const logicalName = `${baseName}-${idx + 1}`;
-          validateLogicalMemberName(logicalName);
-          return { logicalName, briefText: sharedBrief };
-        });
-      } else {
-        validateLogicalMemberName(baseName);
-        specs = [{ logicalName: baseName, briefText: sharedBrief }];
-      }
+    if (!input.members?.length || input.name!==undefined) {
+      throw new SwarmError("INVALID_NAME","请主 Agent 在 members 中逐人提供 name、group 和 brief。");
     }
+    const seenNames = new Set<string>();
+    const specs:ResolvedAddSpec[] = input.members.map((m) => {
+      const chosen=m.name?.trim();
+      if(!chosen)throw new SwarmError("INVALID_NAME","主 Agent 必须为每位成员现场取名并填写 name。");
+      validateHandle(chosen);
+      const logicalName=chosen.toLowerCase();
+      const group=m.group===null?null:groupName.parse(m.group);
+      if (seenNames.has(logicalName)) {
+        throw new SwarmError("NAME_ALREADY_ACTIVE", `Duplicate member name "${logicalName}" in batch add.`, { name: logicalName });
+      }
+      seenNames.add(logicalName);
+      const briefText = m.brief?.trim();
+      if (!briefText) throw new SwarmError("INVALID_NAME", `Member "${logicalName}" in 'members' requires a non-empty brief.`);
+      return {
+        logicalName:/^\p{Script=Han}/u.test(logicalName)?"":logicalName,
+        displayName:/^\p{Script=Han}/u.test(logicalName)||chosen!==logicalName?chosen:undefined,group,
+        verifier:m.verifier,summary:m.summary,nextSteps:m.next_steps,
+        briefText,
+        forkSource: m.fork?.trim() || undefined,
+        workspaceMode: m.workspace,
+        sandbox: m.sandbox,
+        ownedPaths: m.owned_paths,
+        channels: m.channels,
+        skills: m.skills,
+        mcpAllowlist: m.mcp_allowlist,
+        model: m.model?.trim() || undefined,
+        modelProvider: m.model_provider,
+        effort: m.effort
+      };
+    });
 
     const resolved = await this.resolveCallerContext(caller, {
       createIfMissing: true,
@@ -774,7 +745,17 @@ export class RosterManager {
         if(key&&allExistingMembers.some(m=>m.logicalName!==key&&addresses(m).includes(key)))
           throw new SwarmError("NAME_ALREADY_ACTIVE","当前名称或曾用名已被占用。");
       }
-      for (const spec of specs) if(!spec.logicalName) spec.logicalName=nextWorkerName(reserved);
+      const groups=new Set(this.deps.store.teamState(swarm.swarmId)?.groups.map(g=>g.name));
+      for(const spec of specs){
+        if(spec.group)groups.add(spec.group);
+        // A Chinese handle needs an ASCII filesystem key, never a second English name.
+        if(!spec.logicalName){
+          do { spec.logicalName="w-"+randomUUID().replaceAll("-","").slice(0,20); }
+          while(reserved.has(spec.logicalName));
+          reserved.add(spec.logicalName);
+        }
+      }
+      if(groups.size>16)throw Error("分类最多 16 个，请先合并或调整分类。");
       const pendingLeases = [...this.deps.store.listActiveOwnedPathLeases(swarm.swarmId)];
       const validatedSpecs = specs.map((item) => {
         const existingRows = allExistingMembers.filter((m) => m.logicalName === item.logicalName);
@@ -825,7 +806,7 @@ export class RosterManager {
 
         return {
           logicalName: item.logicalName,
-          displayName:item.displayName,
+          displayName:item.displayName,group:item.group,
           verifier:item.verifier,summary:item.summary,nextSteps:item.nextSteps,
           briefText: item.briefText,
           nextGen,
@@ -911,8 +892,14 @@ export class RosterManager {
         this.coordThreadLookups.delete(swarm.swarmId);
       }
 
-      this.deps.onRosterChanged?.(swarm.swarmId,new Map(workspaceAndThreads.flatMap(r=>r.status==="fulfilled"
-        ? [[r.value.member.instanceId,r.value.item.briefText.split("\n[任务]\n").at(-1)!.trim()] as const] : [])));
+      const briefs=new Map<string,string>(),departments=new Map<string,string>();
+      for(const result of workspaceAndThreads){
+        if(result.status!=="fulfilled")continue;
+        const {item,member}=result.value;
+        briefs.set(member.instanceId,item.briefText.split("\n[任务]\n").at(-1)!.trim());
+        if(item.group)departments.set(member.instanceId,item.group);
+      }
+      this.deps.onRosterChanged?.(swarm.swarmId,briefs,departments);
       const team = this.deps.store.teamState(swarm.swarmId);
       const prepared = workspaceAndThreads.flatMap((result) => {
         if (result.status === "rejected") return [];
@@ -936,7 +923,7 @@ export class RosterManager {
         });
         return [{
           member: this.deps.store.getMemberByInstanceId(swarm.swarmId, member.instanceId)!,
-          verifier: item.verifier,summary:item.summary,nextSteps:item.nextSteps,
+          group:item.group,verifier: item.verifier,summary:item.summary,nextSteps:item.nextSteps,
           briefText: item.briefText,
           briefSeq: briefRecord.seq,
           threadId
@@ -1022,6 +1009,7 @@ export class RosterManager {
           return {
             instance_id: activeMember.instanceId,
             name: activeMember.logicalName,
+            display_name:memberLabel(activeMember),group:item.group,
             generation: activeMember.generation,
             thread_id: item.threadId,
             model: activeMember.model,

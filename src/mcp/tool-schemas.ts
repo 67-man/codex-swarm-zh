@@ -1,3 +1,4 @@
+import {groupName} from "../shared/team.js";
 import { z } from "zod/v4";
 import {effortLevels} from "../shared/effort.js";
 import type {
@@ -79,7 +80,8 @@ const swarmPlanSchema = z
 
 const swarmAddMemberSchema = z
   .object({
-    name: z.string().trim().min(1).max(24).optional().describe("默认省略，自动分配英文名 Alice、Ben、Charlie 等。也可指定中英文名，省略 @。"),
+    name: z.string().trim().min(1).max(24).describe("必填。主 Agent 每次即兴取不同的自然英文人名，避免套用固定名单或编号。用户指定中英文名优先。不带 @。"),
+    group: groupName.nullable().describe("必填。主 Agent 按实际职责为每人选择部门或分组名称。同组同名，不同职能分开，已有分类优先。只有用户明确不要分组才填 null。"),
     verifier: z.boolean().optional().describe("独立复核员设为 true，强制只读。无需用职能给成员命名。"),
     brief: z.string().min(1).describe("首轮任务、范围和验收标准。"),
     summary:z.string().trim().min(1).max(32).optional().describe("名字下的工作短句。"),
@@ -101,17 +103,15 @@ const swarmAddMemberSchema = z
 const swarmSchema = z
   .object({
     action: swarmActionEnum.describe("Operation to perform on the swarm."),
+    user_requested:z.literal(true).optional().describe("add 必填。只有用户明确要求蜂群处理当前目标才可填 true。普通任务、只看面板或已有团队不算。"),
     name: z.string().min(1).toLowerCase().optional().describe("kill 只接受一位在队成员的名字，可用中文名、英文名或原标识。保留原房间、历史和工作目录。"),
     names: z.array(z.string().min(1).toLowerCase()).min(1).optional().describe("批量合并操作的成员名列表。持续团队不支持批量移除。"),
-    members: z.array(swarmAddMemberSchema).min(1).optional().describe("按任务需要加入成员。超过 3 名 worker 只提示并发和额度消耗，不阻止加入，不需要确认。省略 name 自动分配英文名。独立复核员传 verifier=true。 Mutually exclusive with name, n, and tasks."),
+    members: z.array(swarmAddMemberSchema).min(1).optional().describe("按任务需要加入成员。超过 3 名 worker 只提示并发和额度消耗，不阻止加入，不需要确认。主 Agent 逐人填写 name 和 group，首次派工直接按职能分组。独立复核员传 verifier=true。"),
     all_workers: z.boolean().optional().describe("团队中不允许批量移出。移出一人时只传 name。"),
-    brief: z.string().optional().describe("Assignment brief posted publicly on the board for action='add'."),
     fork: z.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
     workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
     sandbox: sandboxModeEnum.optional().describe(MEMBER_FIELD_DESC.sandbox),
     owned_paths: z.array(z.string().min(1)).optional().describe(MEMBER_FIELD_DESC.owned_paths),
-    n: z.number().int().min(1).optional().describe("Number of homogeneous copies (<name>-1..<name>-n) to spawn. Mutually exclusive with tasks."),
-    tasks: z.array(z.string().min(1)).min(1).optional().describe("Per-worker task slices (<name>-1..<name>-k) combined with brief. Mutually exclusive with n."),
     channels: z.array(z.string().min(1)).optional().describe(MEMBER_FIELD_DESC.channels),
     skills: z.array(z.string().min(1)).optional().describe(MEMBER_FIELD_DESC.skills),
     mcp_allowlist: z.array(z.string().min(1)).optional().describe(MEMBER_FIELD_DESC.mcp_allowlist),
@@ -122,7 +122,7 @@ const swarmSchema = z
     cascade: z.boolean().optional().describe("持续团队仅按名字单独移出，不支持级联。"),
     force: z.boolean().optional().describe("持续团队不支持强制清理，单独移出成员时保留工作目录。"),
     title: z.string().optional().describe("Swarm title for action='title' (coordinator only)."),
-    plan: swarmPlanSchema.optional().describe("Optional structured swarm goal and task plan for action='title' (may be called again mid-swarm to update plan). Keys in plan.tasks and entries in plan.threads[].tasks MUST match worker logical names (e.g. {'alice': 'Build parser', 'ben': 'Independent QA'}) so completion tracks automatically."),
+    plan: swarmPlanSchema.optional().describe("Optional structured swarm goal and task plan for action='title' (may be called again mid-swarm to update plan). Keys in plan.tasks and entries in plan.threads[].tasks MUST match worker logical names returned by add so completion tracks automatically."),
     op: channelOpEnum.optional().describe("Channel sub-operation when action='channel'."),
     channel: z.string().min(1).optional().describe("Target channel name when action='channel'."),
     topic: z.string().optional().describe("Channel topic description when action='channel' and op='create'."),
@@ -133,22 +133,8 @@ const swarmSchema = z
 
 export const swarmToolInputSchema = swarmSchema
   .superRefine((val, ctx) => {
-    if (val.n !== undefined && val.tasks !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["tasks"],
-        message: "Parameters 'n' and 'tasks' are mutually exclusive."
-      });
-    }
-    if (
-      val.members !== undefined &&
-      (val.name !== undefined || val.n !== undefined || val.tasks !== undefined)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["members"],
-        message: "Parameter 'members' is mutually exclusive with 'name', 'n', and 'tasks'."
-      });
+    if (val.action==="add"&&(!val.members || val.name!==undefined)) {
+      ctx.addIssue({code:"custom",path:["members"],message:"请逐人提供 members，含 name、group 和 brief。"});
     }
     if (val.names !== undefined && val.name !== undefined) {
       ctx.addIssue({
@@ -170,9 +156,6 @@ export const swarmToolInputSchema = swarmSchema
   })
   .transform((val): SwarmToolInput => {
     const out: SwarmToolInput = { ...val };
-    if (val.action === "add" && out.members === undefined && out.workspace === undefined) {
-      out.workspace = "inherit";
-    }
     if (val.action === "models" && out.all === undefined) {
       out.all = false;
     }
@@ -265,8 +248,8 @@ const WORKER_SWARM_TOOL_DESCRIPTION =
   "Only action='status' is available to workers. Use post_message to collaborate with existing peers. Do not spawn helpers.";
 
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
-  defineTool("swarm", "蜂群插件。委派和并行工作先 open_board。用 status 查现有团队、title 设分工、add 时安排 next_steps。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
-  defineTool("post_message", "在蜂群共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
+  defineTool("swarm", "仅限用户明确启用蜂群的当前目标。禁止因工作复杂、并行或有旧房间自行开启。用 status 查现有团队、title 设分工、add 时传 user_requested=true，由主 Agent 为每人即兴取名并决定所属部门，填 name、group 和 next_steps。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
+  defineTool("post_message", "仅在已明确授权的蜂群任务内向共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "Coordinator async wait for new board messages after the highest seq you have read (supports wait_until='all_idle' convergence with progress heartbeats). When calling via an outer code_mode/exec wrapper, pass a long yield_time_ms (e.g. 60000) to the outer wrapper—NEVER pass yield_time_ms inside swarm_wait arguments (strict schema rejects unknown keys)—and never micro-poll with 1000ms. Workers park automatically when their turn ends and do not need swarm_wait.", swarmWaitInputSchema)
 ];

@@ -12,7 +12,7 @@ test("top-level and per-member schema accept all current effort values",()=>{
  const tool=MCP_TOOL_DEFINITIONS.find(t=>t.name==="swarm");
  for(const effort of effortLevels){
    assert(tool.inputSchema.properties.effort.enum.includes(effort));
-   const parsed=parseSwarmToolInput({action:"add",effort,members:[{name:"a",brief:"A",effort}]});
+   const parsed=parseSwarmToolInput({action:"add",effort,members:[{name:"a",group:"Testing",brief:"A",effort}]});
    assert.equal(parsed.members[0].effort,effort);assert.equal(parsed.effort,effort);
  }
  assert.throws(()=>parseSwarmToolInput({action:"model",effort:"turbo"}));
@@ -36,7 +36,7 @@ test("the snapshot distinguishes a requested setting from a worker report",async
  const runner=new LifecycleManager({store,appServer:client,router:new MentionRouter(store),workspaces:{detectGitRepoRoot:async()=>null},auth:{},getDaemonBaseUrl:()=>""});
  t.after(async()=>{await runner.shutdown();store.close()});
  const panel=new NativePanel(store,runner,"test","fixture-main");
- const d=(await panel.special("open_board",{project:process.cwd(),title:"Fixture",model:"model-a",coordinator_effort:"persistent"})).structuredContent;
+ const d=(await panel.special("open_board",{project:process.cwd(),title:"Fixture",model:"model-a",user_requested:true,team_name:"Fixture",coordinator_effort:"persistent"})).structuredContent;
  assert.equal(d.members[0].effort,"persistent");
  store.addMember({swarmId:d.room,logicalName:"one",threadId:"fixture-worker",parentInstanceId:"coordinator#1",model:"model-a",effort:"persistent",sandboxMode:"read-only",workspaceMode:"inherit",workspacePath:process.cwd()});
  const worker=async()=> (await panel.special("view_state",{room:d.room})).structuredContent.members.find(m=>m.name==="one");

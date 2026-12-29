@@ -3,7 +3,7 @@
 (() => {
   "use strict";
   const {el,button,bee,people,open}=window.SwarmProfile;
-  const {title,history,types,scene,traffic}=window.SwarmNetwork;
+  const {title,history,types,scene,traffic,relation}=window.SwarmNetwork;
   const {layout,project,path,arrow,signal,filament,current,at,clamp,TILT}=window.SwarmPlane;
   const scope=window.SwarmScope;
   const css=document.createElement("style");
@@ -64,6 +64,18 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
 #sw-comb .sc-group{position:absolute;display:flex;gap:3px;align-items:center;justify-content:center;
  background:transparent;border:none;box-shadow:none;cursor:pointer;margin:0;padding:0 3px;
  border-radius:6px;color:var(--sc-muted);font-family:inherit;font-weight:500;font-size:11.5px;line-height:1.3;min-width:0}
+#sw-comb .sc-department{fill:none;stroke-width:1.05;stroke:var(--sc-accent);pointer-events:none;
+ opacity:.53;transition:opacity .16s}
+#sw-comb .sc-department.sc-emphasis{opacity:.94}
+#sw-comb .sc-department.sc-faint{opacity:.22}
+#sw-comb .sc-group,#sw-comb .sc-group.sc-compact{color:var(--sc-accent);font-weight:650}
+#sw-comb .sc-group .sc-label:before{content:"";display:inline-block;width:5.5px;height:5.5px;vertical-align:2px;
+ border:1.25px solid currentColor;box-sizing:border-box;margin-right:4px;border-radius:50%}
+#sw-comb .sc-group[data-working="true"] .sc-label:before{background:currentColor;box-shadow:0 0 0 2.5px color-mix(in srgb,currentColor 14%,transparent)}
+#sw-comb .sc-route[data-relation="cross"] .sc-line{stroke:var(--sc-cross);opacity:.78;stroke-width:1.85}
+#sw-comb .sc-route[data-relation="cross"] .sc-silk-b{stroke:var(--sc-cross);opacity:.95}
+#sw-comb .sc-route[data-relation="within"] .sc-line{stroke:var(--sc-accent);opacity:.58}
+#sw-comb .sc-route[data-relation] .sc-arrow{stroke:var(--sc-tip,var(--sc-fg));opacity:1}
 #sw-comb .sc-group .sc-label{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #sw-comb .sc-group .sc-label:after{content:" ›";font-size:12px;opacity:.7}
 #sw-comb .sc-group .sc-count{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;max-width:100%;
@@ -72,7 +84,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
 #sw-comb .sc-stack img{width:18px;flex:none;height:15px;object-fit:contain;image-rendering:pixelated}
 #sw-comb .sc-stack img+img{margin-left:clamp(-17.8px,calc((100% - 18px)/max(1,var(--sc-icons) - 1) - 18px),0px)}
 #sw-comb .sc-group.sc-compact{flex-direction:column;gap:2px;border-radius:12px;
- color:var(--sc-fg);font-weight:600;font-size:12.5px}
+ color:var(--sc-accent);font-weight:600;font-size:12.5px}
 #sw-comb .sc-compact .sc-label{max-width:100%}
 #sw-comb .sc-group:is(:hover,:focus-visible){background:transparent;color:var(--sc-fg);text-decoration:underline;text-underline-offset:3px}
 #sw-comb .sc-group:focus-visible{outline:1px solid currentColor}
@@ -92,6 +104,8 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
 #sw-comb .sc-lead .sc-name{font-weight:650}
 #sw-comb .sc-dense .sc-chip .sp-bee{width:18px;height:16px}
 #sw-comb .sc-dense .sc-name{font-size:11px;line-height:15px}
+#sw-comb .sc-narrow .sc-group{padding-inline:1px;font-size:10.5px}
+#sw-comb .sc-narrow .sc-label:after{content:""}
 #sw-comb .sc-mini .sc-chip{flex-direction:column;gap:1px}
 #sw-comb .sc-mini .sc-name{max-width:100%;font-size:10.5px}
 #sw-comb .sc-mini .sc-label,#sw-comb .sc-mini .sc-count{font-size:10.5px}
@@ -122,7 +136,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
   const host=()=>document.getElementById("tab-graph");
   const active=()=>host()?host().classList.contains("active"):document.body.classList.contains("sc-basic-graph");
   const motion=window.matchMedia?.("(prefers-reduced-motion: reduce)");
-  let root,stage,map,targets,layer,light,hint,box;
+  let root,stage,map,targets,layer,light,hint,box,bounds,defs;
   let snapshot,view,base,geometry,shape="",last="",room="",focus="",seen=0,primed=false;
   let overview=null,restoreTop=null;
   let yaw=0,pitch=.26,drag=null,ignoreClick=false,onscreen=true,chosen="",over="",pinned="";
@@ -195,11 +209,13 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     stage=el("div","sc-scene");stage.tabIndex=0;stage.setAttribute("role","group");
     stage.setAttribute("aria-label","水平拖动旋转，上下拖动倾斜。方向键调整，双击空白或按 Home 复位。");
     map=svg("svg","sc-map",{"aria-label":"成员间的定向消息"});
+    defs=svg("defs");
+    bounds=svg("g","sc-departments",{"aria-hidden":"true"});
     targets=svg("g","sc-targets");
     layer=svg("g","sc-links",{"aria-hidden":"true"});
     light=svg("g","sc-light",{"aria-hidden":"true"});
     hint=el("div","sc-hint");hint.hidden=true;hint.setAttribute("aria-hidden","true");
-    map.append(layer,light,targets);stage.append(map,hint);root.append(stage);
+    map.append(defs,bounds,layer,light,targets);stage.append(map,hint);root.append(stage);
     const tab=host();
     if(tab){
       tab.classList.add("sc-work");tab.prepend(root);
@@ -268,14 +284,20 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       const label=el("span","sc-label",name);
       node.dataset.group=name;node.append(label);
       hover(node,()=>{over=id},()=>{if(over===id)over=""});
-      entry={node};nodes.set(id,entry);stage.append(node);
+      const bracket=svg("path","sc-department");
+      bracket.dataset.group=name;bounds.append(bracket);
+      entry={node,bracket};nodes.set(id,entry);stage.append(node);
     }
     const {node}=entry;
     node.classList.toggle("sc-compact",compact);
     const active=items.filter(m=>m.state==="working").length;
+    const color=scope.tone(name);
+    node.style.setProperty("--sc-accent",color);
+    entry.bracket.style.setProperty("--sc-accent",color);
+    node.dataset.working=String(active>0);
     const text=items.map(m=>m.name).join("、");
     node.dataset.inside=pack.inside||0;node.dataset.count=items.length;
-    node.title=name+" · "+text+(pack.inside?" · 组内 "+pack.inside+" 次往来":"")+"，点击查看组内协作";
+    node.title=name+" · "+text+(active?" · "+active+" 人在做":" · 当前无人执行")+(pack.inside?" · 组内 "+pack.inside+" 次往来":"")+"，点击查看组内协作";
     node.setAttribute("aria-label",node.title);
     const stamp=JSON.stringify([compact,text,active,pack.items.map(m=>m.name),pack.inside,!!window.SwarmHive?.beeSrc]);
     if(entry.stamp!==stamp){
@@ -322,11 +344,32 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     g.headings=g.packs.map(pack=>pack.name&&!pack.compact?
       size(nodes.get(pack.id).node.querySelector(".sc-label"),g.w,20):null);
   }
+  // Two open contours belong to the department heading and its bees.
+  // They follow the same projection, never consume the links' pointer targets,
+  // and never run through the name or behind it as an opaque plaque.
+  function placeDepartments(g){
+    g.packs.forEach((pack,i)=>{
+      if(!pack.name)return;
+      const path=nodes.get(pack.id).bracket;
+      if(!i){setD(path,"");return}
+      const rows=pack.rows.map(j=>g.centers[j]);
+      if(g.headers[i])rows.unshift(g.headers[i]);
+      const x=rows[0].x;
+      const r=Math.min(x-1,g.width-x-1,Math.max(33,...rows.map(p=>p.w*p.scale/2+6)));
+      const y=Math.max(1,Math.min(...rows.map(p=>p.y-p.h*p.scale/2))-4);
+      const bottom=Math.min(g.height-1,Math.max(...rows.map(p=>p.y+p.h*p.scale/2))+4);
+      const curve=Math.min(14,(bottom-y)*.3,r*.42);
+      const side=s=>"M"+(x+s*(r-curve))+" "+y+" Q"+(x+s*r)+" "+y+" "+(x+s*r)+" "+(y+curve)+
+        " V"+(bottom-curve)+" Q"+(x+s*r)+" "+bottom+" "+(x+s*(r-curve))+" "+bottom;
+      setD(path,side(-1)+side(1));
+    });
+  }
   function position(){
     if(!base||!view||!active())return;
     const g=geometry=project(base,yaw,pitch);
     view.faces.forEach((row,i)=>place(nodes.get(row.id),g.centers[i]));
     g.headers.forEach((p,i)=>place(nodes.get(g.packs[i].id),p));
+    placeDepartments(g);
     for(const link of links.values()){
       link.track=path(g,link.a,link.b);paintRoute(link);
     }
@@ -337,20 +380,28 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
   function arrange(){
     if(!active()||!root||!view?.packs.length)return;
     const width=Math.max(140,Math.floor(root.clientWidth||320));
-    const height=Math.round(clamp(Math.min((window.innerHeight||640)-181,Math.max(width*1.16,width*.77+72)),215,704));
-    const key=JSON.stringify([width,height,view.packs.map(p=>[p.id,p.rows.length,p.compact]),
+    // A narrow panel can be tall. Do not crop the first department by
+    // centering an oversized scene inside a width-derived viewport.
+    const windowHeight=window.innerHeight||640;
+    const top=Math.round(root.getBoundingClientRect().top+(window.scrollY||0));
+    const available=clamp(windowHeight-(top>0?top+16:181),215,704);
+    const grouped=view.packs.some(p=>p.name);
+    const height=Math.round(Math.min(available,Math.max(215,width*1.16,width*.77+72,grouped?382:0)));
+    const key=JSON.stringify([width,height,available,view.packs.map(p=>[p.id,p.rows.length,p.compact]),
       view.faces.map(f=>[f.id,f.title])]);
     if(shape===key)return;
     shape=key;
     const g=base=layout(view.packs,width,height);
     stage.classList.toggle("sc-dense",g.w<92||view.faces.length>=6);
     stage.classList.toggle("sc-mini",g.w<58);
-    root.style.height=Math.min(height,g.height)+"px";
+    stage.classList.toggle("sc-narrow",g.w<78);
+    const visibleHeight=Math.min(available,g.height);
+    root.style.height=visibleHeight+"px";
     stage.style.width=g.width+"px";stage.style.height=g.height+"px";
-    stage.style.touchAction=g.height>height+2?"pan-y":"none";
+    stage.style.touchAction=g.height>visibleHeight+2?"pan-y":"none";
     measureLabels(g);
     map.setAttribute("viewBox","0 0 "+g.width+" "+g.height);
-    root.scrollTop=restoreTop??Math.max(0,(g.height-height)/2);
+    root.scrollTop=restoreTop??Math.max(0,(g.height-visibleHeight)/2);
     restoreTop=null;
     position();
   }
@@ -362,6 +413,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     const e=link.events.at(-1),mid=at(link.track,.5);
     hint.replaceChildren(el("span","",edgeTitle(e)));
     const detail=link.live?"任务进行中":link.events.length+" 次往来 · 最近流向";
+    if(link.relation.detail)hint.append(el("small","",link.relation.detail));
     hint.append(el("small","",detail+" · 点击查看记录"));hint.hidden=false;
     hint.style.left=clamp(mid.x-hint.offsetWidth/2,3,geometry.width-hint.offsetWidth-3)+"px";
     hint.style.top=(mid.y>hint.offsetHeight+15?mid.y-hint.offsetHeight-12:mid.y+12)+"px";
@@ -383,6 +435,8 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       for(const e of messages.slice(offset,offset+25)){
         const row=el("article");
         row.append(el("strong","",edgeTitle(e)));
+        const dept=relation(e,scope.labels,scope.name);
+        if(dept.detail)row.append(el("small","","按当前分组 · "+dept.detail));
         if(e.sources?.length)row.append(el("small","","附带前序交付 "+e.sources.map(seq=>"#"+seq).join("、")));
         if(e.body)row.append(el("p","",e.body));
         body.append(row);
@@ -407,6 +461,12 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       const pressed=String(k===chosen);
       if(v.node.getAttribute("aria-pressed")!==pressed)v.node.setAttribute("aria-pressed",pressed);
     }
+    for(const pack of view.packs)if(pack.name){
+      const entry=nodes.get(pack.id);
+      const hot=pack.id===id||pack.rows.some(i=>view.faces[i].id===id);
+      entry.bracket.classList.toggle("sc-emphasis",hot);
+      entry.bracket.classList.toggle("sc-faint",!!id&&!hot);
+    }
     for(const link of links.values()){
       const hot=pinned?link.key===pinned:!!id&&[link.a,link.b].some(i=>{
         const row=view.faces[i];return row&&(row.id===id||view.packs[row.pack].id===id);
@@ -423,6 +483,12 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     if(link.opticalRoute!==track){
       link.optics=filament(track,geometry);link.opticalRoute=track;
     }
+    if(link.gradient){
+      const start=reverse?track.q:track.p,end=reverse?track.p:track.q;
+      for(const [key,value] of Object.entries({x1:start.x,y1:start.y,x2:end.x,y2:end.y})){
+        link.gradient.setAttribute(key,value);
+      }
+    }
     link.backward=reverse;
     link.node.classList.toggle("sc-busy",!!live);
     flowFrame(link,now(),true);
@@ -435,10 +501,31 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       marker.classList.add("sc-live");
     }else{setD(marker,"");marker.classList.remove("sc-live")}
   }
+  function markDirection(link,event){
+    const info=link.relation=relation(event,scope.labels,scope.name);
+    const {node,hit}=link;
+    node.dataset.relation=hit.dataset.relation=info.kind;
+    const ink=n=>n?scope.tone(n):"var(--sc-fg)";
+    node.style.setProperty("--sc-tip",ink(info.b));
+    node.style.setProperty("--sc-accent",ink(info.a||info.b));
+    if(info.kind!=="cross"){
+      link.gradient?.remove();link.gradient=null;
+      node.style.removeProperty("--sc-cross");
+      return;
+    }
+    if(!link.gradient){
+      const id="sw-route-"+link.a+"-"+link.b;
+      const gradient=link.gradient=svg("linearGradient","sc-cross-ramp",{id,gradientUnits:"userSpaceOnUse"});
+      gradient.append(svg("stop","",{offset:0}),svg("stop","",{offset:1}));
+      defs.append(gradient);node.style.setProperty("--sc-cross","url(#"+id+")");
+    }
+    link.gradient.firstChild.style.stopColor=ink(info.a);
+    link.gradient.lastChild.style.stopColor=ink(info.b);
+  }
   function reconcile(rows,working){
     layer.classList.toggle("sc-busy-map",rows.size>5);
     for(const [k,v] of links)if(!rows.has(k)){
-      v.node.remove();v.hit.remove();links.delete(k);
+      v.node.remove();v.hit.remove();v.gradient?.remove();links.delete(k);
       if(pinned===k)pinned="";
     }
     for(const [k,row] of rows){
@@ -463,7 +550,8 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       link.events=events;
       link.live=events.findLast(e=>e.kind==="assign"&&working.get(e.seq)===e.to);
       hit.dataset.from=rec.from;hit.dataset.to=rec.to;hit.dataset.seq=rec.seq;
-      hit.setAttribute("aria-label",edgeTitle(rec)+"，查看双方往来");
+      markDirection(link,rec);
+      hit.setAttribute("aria-label",[edgeTitle(rec),link.relation.detail,"查看双方往来"].filter(Boolean).join("，"));
       hit.dataset.count=events.length;
       node.dataset.flow=rec.kind;
       node.style.setProperty("--sc-weight",String(.88+Math.min(.7,Math.log2(events.length+1)*.17)));
@@ -579,7 +667,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       cancelDrag();clearLight();box?.close();
       shape=chosen=over=pinned="";base=geometry=null;
       for(const link of links.values()){link.node.remove();link.hit.remove()}
-      links.clear();focus=scope.name;
+      links.clear();defs.replaceChildren();focus=scope.name;
     }
     view=next;
     const {frames}=history(d,members);
@@ -590,7 +678,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     const keep=new Set();
     for(const pack of view.packs)if(pack.name){groupButton(pack);keep.add(pack.id)}
     for(const row of view.faces)if(row.member){member(row);keep.add(row.id)}
-    for(const [k,v] of nodes)if(!keep.has(k)){v.node.remove();nodes.delete(k)}
+    for(const [k,v] of nodes)if(!keep.has(k)){v.node.remove();v.bracket?.remove();nodes.delete(k)}
     const working=new Map();
     if(!d.archived)for(const j of d.team?.tasks||[]){
       if(j.state==="running"&&j.seq&&members.some(m=>m.name===j.owner&&m.state==="working"))working.set(j.seq,j.owner);

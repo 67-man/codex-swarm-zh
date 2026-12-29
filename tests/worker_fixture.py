@@ -66,16 +66,16 @@ enabled = false
             rpc("initialize",protocolVersion="2025-11-25")
             print('tools',[t['name'] for t in rpc("tools/list")['tools']],flush=True)
             assert 'ui/initialize' in rpc('resources/read',uri=rpc('resources/list')['resources'][0]['uri'])['contents'][0]['text']
-            room=call('open_board',project=str(project),title='fixture',model='gpt-6.3-astra',coordinator_effort='persistent')['room']
-            team=[dict(name=n,brief='Test posting',next_steps=[],sandbox='read-only') for n in ['alpha']]
-            try:call('swarm',action='add',members=team)
+            room=call('open_board',user_requested=True,team_name='Fixture',project=str(project),title='fixture',model='gpt-6.3-astra',coordinator_effort='persistent')['room']
+            team=[dict(name=n,group='检查',brief='Test posting',next_steps=[],sandbox='read-only') for n in ['alpha']]
+            try:call('swarm',action='add',user_requested=True,members=team)
             except ValueError as e:assert 'PANEL_NOT_CONNECTED' in str(e)
             else:raise AssertionError('No UI guard')
             call('view_state',room=room,mode="fullscreen")
             assert call('panel_status')['ready']
             call('post_message',text='fixture contract',kind='contract')
             print('handshake and guard ok',flush=True)
-            out=call('swarm',action='add',members=team)
+            out=call('swarm',action='add',user_requested=True,members=team)
             print('add',str(out)[:450],flush=True)
             import time
             def wait(expected):
@@ -91,7 +91,7 @@ enabled = false
                 if len(first['members'])==2 and first['members'][1]['status']=='standby' and any(m['sender']=='alpha' for m in first['posts']):break
                 time.sleep(.15)
             print("first",len(Local.calls),[(m["name"],m["effort"],m["reported_effort"]) for m in first["members"]]);assert len(Local.calls)==2
-            added=call('swarm',action='add',members=[dict(name='verifier',brief='Peer wake',next_steps=[],sandbox='read-only')])
+            added=call('swarm',action='add',user_requested=True,members=[dict(name='verifier',group='复核',brief='Peer wake',next_steps=[],sandbox='read-only')])
             assert Local.verifier_started.wait(15)
             original={item['name']:item['thread_id'] for item in out['added']+added['added']}
             checkpoint=call('post_message',kind='done',text='A delivered. B still working.')

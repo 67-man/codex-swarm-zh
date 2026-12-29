@@ -14,7 +14,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
         who=re.findall(r'(?:initial assignment #\d+ for|wakeup for) @(\w+)',text)[-1]
         # User-facing handles may change, but the original worker has the same thread and key.
         text=text.replace("@小雨","@ben")
-        task=re.findall(r'#(\d+) \[main\] \(contract\) coordinator: @'+who+r' \[团队任务 T(\d+)',text)
+        task=re.findall(r'#(\d+) \[main\] \(contract\) coordinator: @'+re.escape(who)+r' \[团队任务 T(\d+)',text,re.IGNORECASE)
         # Codex can append a developer update after a tool result. Only a
         # new user turn is a new assignment. Never repeat the same tool call.
         start=max(i for i,item in enumerate(inputs) if item.get("role")=="user")
@@ -103,6 +103,7 @@ enabled = false
         def roster(d):return sorted((m["display_name"],m["instance_id"],m["thread_id"]) for m in d["roster"])
         def change(tool,action,**kw):
             d=inspect_team(tool)
+            if action in ("assign","enable","resume") or kw.get("outcome")=="retry":kw['user_requested']=True
             return tool('team_mode',room=d['room'],revision=d['revision'],action=action,**kw)
         def settle(tool,count):
             for _ in range(150):
@@ -116,14 +117,14 @@ enabled = false
                                str([m["last_error_code"] for m in d["roster"]]))
         try:
             with session() as call:
-                board=call("open_board",project=str(project),title="持续团队测试",model="gpt-6.3-astra",coordinator_effort="persistent")
+                board=call("open_board",user_requested=True,team_name="Pilot",group_label="职能",project=str(project),title="持续团队测试",model="gpt-6.3-astra",coordinator_effort="persistent")
                 room=board['room']
                 assert board['team']['enabled'] and board['profile_editor'] and board['team']['team_name'].isascii()
                 original_name=board['team']['team_name']
                 # Test-only simulated host, the database and model are disposable.
                 call('view_state',room=room,mode="fullscreen")
                 call('swarm',action='title',plan={'goal':{'title':'交付'},'tasks':{'alice':'界面','ben':'逻辑','charlie':'复核'}})
-                call('swarm',action='add',members=[dict(brief='Initial check',next_steps=[],verifier=i==2,sandbox='read-only') for i in range(3)])
+                call('swarm',action='add',user_requested=True,members=[dict(name=['Alice','Ben','Charlie'][i],group='验收' if i==2 else '开发',brief='Initial check',next_steps=[],verifier=i==2,sandbox='read-only') for i in range(3)])
                 first=settle(call,0)
                 ids=roster(first)
                 assert [m[0] for m in ids]==["Alice","Ben","Charlie","coordinator"],ids
@@ -132,7 +133,8 @@ enabled = false
                 assert next(m for m in view['members'] if m['name']=='charlie')['role']=='独立验证'
                 assert all('Only act within' not in p['body'] for p in view['posts'])
                 print("PASS default team, one English identity and visible assignment per worker")
-                change(call,'organize',groups=[dict(name="开发",members=["Alice","Ben"]),dict(name="验收",members=["Charlie"])])
+                assert inspect_team(call)['groups']==[dict(name="开发",members=["alice","ben"]),dict(name="验收",members=["charlie"])]
+                print("PASS first assignment already has departments without organize")
                 change(call,'assign',tasks=[dict(group="开发",text="检查各自模块"),dict(member="Charlie",text="复验两份结果",after=[1]),dict(member='alice',text='核对集成版本',after=[2])])
                 done=settle(call,4)
                 assert ids==roster(done)
@@ -191,11 +193,11 @@ enabled = false
             for explicit in (False,True):
                 with session(str(uuid.uuid4())) as call:
                     start=len(api.calls)
-                    room=call("open_board",project=str(project),title="持续交付",model="gpt-6.3-astra")["room"]
+                    room=call("open_board",user_requested=True,team_name="Pilot",group_label="职能",project=str(project),title="持续交付",model="gpt-6.3-astra")["room"]
                     call("view_state",room=room,mode="inline")
-                    worker={"brief":"核对文件清单与报表", "summary":"核对清单","sandbox":"read-only"}
+                    worker={"name":"Olin","group":"审查","brief":"核对文件清单与报表", "summary":"核对清单","sandbox":"read-only"}
                     if explicit:worker["next_steps"]=[dict(summary="审核报表",text="复核报表依据"),dict(summary="确认遗漏",text="检查汇总遗漏")]
-                    added=call('swarm',action='add',members=[worker])
+                    added=call('swarm',action='add',user_requested=True,members=[worker])
                     expected=3 if explicit else 2
                     finished=settle(call,expected)
                     assert finished["roster"][1]["thread_id"]==added["added"][0]["thread_id"]
@@ -208,10 +210,10 @@ enabled = false
             # An isolated app-server uses only the local fixture provider.
             with session(str(uuid.uuid4())) as call:
                 start=len(api.calls)
-                room=call("open_board",project=str(project),title="原团队增加两名成员",model="gpt-6.3-astra")["room"]
+                room=call("open_board",user_requested=True,team_name="Pilot",group_label="职能",project=str(project),title="原团队增加两名成员",model="gpt-6.3-astra")["room"]
                 call("view_state",room=room,mode="inline")
-                batch=[dict(brief="核对各自的一页",next_steps=[],sandbox="read-only") for _ in range(3)]
-                first=call("swarm",action="add",members=batch)
+                batch=[dict(name=n,group="核对",brief="核对各自的一页",next_steps=[],sandbox="read-only") for n in ["Sage","Hugo","Emery","Seth","Niles"]]
+                first=call("swarm",action="add",user_requested=True,members=batch[:3])
                 assert first["worker_count"]==3 and "warning" not in first
                 original=settle(call,0)
                 handshake=call("panel_status")
@@ -219,7 +221,7 @@ enabled = false
                 assert network["initial_view"]=="network" and network["room"]==room
                 assert handshake["ready"] and handshake["runtime_version"]==original["runtime_version"]
                 assert handshake["worker_limit"] is None and handshake["worker_warning_above"]==3
-                more=call("swarm",action="add",members=batch[:2])
+                more=call("swarm",action="add",user_requested=True,members=batch[3:])
                 assert more["status"]=="added" and more["worker_count"]==5 and len(more["added"])==2
                 assert "5 名 worker" in more["warning"]
                 ready=settle(call,0)

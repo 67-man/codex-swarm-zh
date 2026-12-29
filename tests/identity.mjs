@@ -303,3 +303,32 @@ test("short names keep the hit area without cutting the link at the old button b
   assert(shortest>previous*1.35);
   assert(total>prior*1.05);
 });
+
+test("department colours stay attached to surviving groups and never generate edges",()=>{
+  const window={},document={dispatchEvent(){}};
+  runInNewContext(load("scope.js"),{window,document,Event});
+  const scope=window.SwarmScope,net=network();
+  const groups=[{name:"交互设计",members:["Alice","Ben"]},{name:"评审",members:["Ben","小雨"]}];
+  const sync=g=>scope.sync({room:"pilot",team:{roster,groups:g,group_label:"部门"}});
+  sync(groups);
+  const a=scope.tone(groups[0].name),b=scope.tone(groups[1].name);
+  assert.notEqual(a,b);assert.equal(scope.term,"部门");
+  const pair=(from,to)=>net.relation({from,to},scope.labels);
+  assert.equal(pair("coordinator","Ben").kind,"lead");
+  assert.equal(pair("Alice","Ben").kind,"within");
+  assert.equal(pair("Ben","小雨").kind,"within");
+  assert.equal(pair("Alice","小雨").detail,"跨组 · 交互设计 → 评审");
+  assert.equal(pair("小雨","Alice").detail,"跨组 · 评审 → 交互设计");
+  assert.equal(net.traffic([],net.scene(roster,groups).index).size,0);
+  sync([groups[1],{name:"复查",members:["Alice"]}]);
+  assert.equal(scope.tone("评审"),b);
+  assert.notEqual(scope.tone("复查"),b);
+  assert.equal(pair("外部","小雨").kind,"direct");
+});
+test("a small three-person department shows each individual and preserves internal traffic",()=>{
+  const net=network(),members=[...roster,{name:"Rin"}];
+  const view=net.scene(members,[{name:"接口",members:["Alice","Ben","小雨"]},{name:"交付",members:["Rin"]}]);
+  assert.equal(view.faces.length,5);
+  assert.equal(view.packs[1].compact,false);
+  assert.equal(net.traffic([{from:"Ben",to:"小雨"},{from:"小雨",to:"Rin"}],view.index).size,2);
+});

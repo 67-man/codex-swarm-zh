@@ -1,10 +1,10 @@
-import {randomInt} from "node:crypto";
-// Pick once per team, independently of the project and its changing goal.
-const adjectives=["Amber","Silver","Golden","Blue","Coral","Violet","Indigo","Jade","Arctic","Quiet","Bright","Wild","Red","Copper","Cobalt","Swift"];
-const nouns=["Falcons","Otters","Bees","Sparrows","Lynx","Owls","Finches","Foxes","Wolves","Orcas","Ravens","Swifts","Robins","Oaks","Pines","Comets"];
-export function randomTeamName(){
-  return adjectives[randomInt(adjectives.length)]+" "+nouns[randomInt(nouns.length)];
-}
+import {z} from "zod/v4";
+
+// Creative decisions belong to the coordinator. The store only validates and persists them.
+export const teamName=z.string().trim().min(1).max(36).regex(/^[^\p{Cc}\p{Cf}]+$/u);
+export const groupName=z.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
+export const groupLabel=z.string().trim().max(16).regex(/^[^\p{Cc}\p{Cf}]*$/u);
+export type TeamIdentity = {name:string;groupLabel?:string};
 
 // Assignments are bound to instance IDs, never to reusable display aliases.
 export interface TeamJob {
@@ -43,8 +43,8 @@ export interface TeamState {
   completed: number;
 }
 
-export const newTeam = (): TeamState => ({
-  teamName:randomTeamName(),
+export const newTeam = (identity:TeamIdentity): TeamState => ({
+  teamName:teamName.parse(identity.name), groupLabel:groupLabel.parse(identity.groupLabel??""),
   revision: 1, startedAt: Date.now(), paused: false, groups: [], names: {}, roles: {},
   jobs: [], nextId: 1, completed: 0
 });

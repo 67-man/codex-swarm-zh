@@ -32,7 +32,7 @@ import type {
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
-import { newTeam, randomTeamName, type TeamState } from "../shared/team.js";
+import { newTeam, type TeamIdentity, type TeamState } from "../shared/team.js";
 import { addresses, memberLabel, matchesMember, validateHandle } from "../shared/worker-name.js";
 import type { MemberProfile } from "../shared/contracts.js";
 import { normalizeRepoRelativePath } from "../shared/paths.js";
@@ -498,25 +498,21 @@ export class SwarmStore {
     return !!this.db.prepare("SELECT 1 FROM swarm_teams WHERE swarm_id=? AND closed=0 AND owner_bridge=?").get(id,bridge);
   }
 
-  public claimTeam(id: string, thread: string, bridge: string, create = false): TeamState {
+  public claimTeam(id: string, thread: string, bridge: string, identity?: TeamIdentity): TeamState {
     return this.tx(() => {
       const room = this.requireSwarm(id);
       if (!thread || room.coordinatorThreadId !== thread || room.status !== "ACTIVE")
         throw Error("TEAM_SCOPE: 只允许当前对话接续自己的活动团队。");
       const row = this.db.prepare("SELECT * FROM swarm_teams WHERE swarm_id=? AND closed=0").get(id);
       if (!row) {
-        if (!create || this.teamForThread(thread)) throw Error("TEAM_CONFLICT: 请先查看当前对话的团队。");
-        const state = newTeam();
+        if (!identity || this.teamForThread(thread)) throw Error("TEAM_CONFLICT: 请先查看当前对话的团队。");
+        const state = newTeam(identity);
         this.db.prepare("INSERT INTO swarm_teams(swarm_id,thread_id,owner_bridge,owner_pid,state_json) VALUES(?,?,?,?,?)")
           .run(id,thread,bridge,process.pid,JSON.stringify(state));
         return state;
       }
       if (row.thread_id !== thread) throw Error("TEAM_SCOPE");
       const team = JSON.parse(String(row.state_json)) as TeamState;
-      if (!team.teamName) {
-        team.teamName=randomTeamName();
-        this.db.prepare("UPDATE swarm_teams SET state_json=? WHERE swarm_id=?").run(JSON.stringify(team),id);
-      }
       if (row.owner_bridge === bridge) return team;
       if (row.owner_pid) {
         // Signal 0 probes existence only. Never steal a live coordinator's workers.
@@ -806,7 +802,7 @@ export class SwarmStore {
       this.db.prepare("UPDATE swarms SET updated_at_ms=? WHERE swarm_id=?").run(now, params.swarmId);
       if(params.displayName){
         validateHandle(params.displayName);
-        if(this.listMembers(params.swarmId).some(m=>m.instanceId!==instanceId&&matchesMember(m,params.displayName!)))
+        if(this.listMembers(params.swarmId).some(m=>m.logicalName!==params.logicalName&&matchesMember(m,params.displayName!)))
           throw Error("成员名已被使用。");
         this.db.prepare("UPDATE members SET profile_json=? WHERE swarm_id=? AND instance_id=?")
           .run(JSON.stringify({version:1,name:params.displayName}),params.swarmId,instanceId);
@@ -875,7 +871,7 @@ export class SwarmStore {
         for(const name of chosen)t.groups.push({name,members:[m.instanceId]});
         if(t.groups.length>16)throw Error("分类最多 16 个。");
       }
-      if(t)t.names[m.instanceId]=profile.name??memberLabel(m);
+      if(t)t.names[m.instanceId]=profile.name??memberLabel(m,t.names[m.instanceId]);
       if(p.model&&p.effort)profile.pending={model:p.model,effort:p.effort,turn:m.activeTurnId};
       this.db.prepare("UPDATE members SET profile_json=?,model=?,effort=?,updated_at_ms=? WHERE swarm_id=? AND instance_id=?")
         .run(JSON.stringify(profile),p.model??m.model,p.effort??m.effort,Date.now(),id,m.instanceId);

@@ -3,6 +3,25 @@
   "use strict";
   let room="",term="",selected="",groups=new Map(),total=0,editable=false,notifying=false;
   let root,back,trigger,caption,menu;
+  // Shared accents are keyed by department, never by whichever worker happens
+  // to be first. Removing one department must not recolour all its neighbours.
+  const tones=new Map();
+  const tone=name=>tones.get(name)||"currentColor";
+  function syncTones(next,reset){
+    if(reset)tones.clear();
+    for(const name of tones.keys())if(!next.has(name))tones.delete(name);
+    const used=new Set(tones.values());
+    let i=0;
+    for(const name of next.keys()){
+      if(tones.has(name))continue;
+      let accent;
+      do{
+        const hue=([181,284,48,235,343,130][i%6]+17*Math.floor(i/6))%360;i++;
+        accent="light-dark(oklch(47% .105 "+hue+"),oklch(79% .105 "+hue+"))";
+      }while(used.has(accent));
+      used.add(accent);tones.set(name,accent);
+    }
+  }
 
   function changed(){
     // A synchronous redraw can feed the same snapshot back through sync().
@@ -29,6 +48,7 @@
     if(menu&&(switched||editable!==canEdit||!next.size)){
       close();menu.replaceChildren();delete menu.dataset.key;
     }
+    syncTones(next,switched);
     room=d.room;term=team?.group_label||"";groups=next;total=roster.size;editable=canEdit;
     if(reset)selected="";
     reflect();
@@ -50,7 +70,8 @@
     root.hidden=!groups.size&&!editable;
     root.classList.toggle("sw-in-group",!!selected);
     back.hidden=!selected;
-    const text=selected||"分组";
+    const text=selected||(term&&groups.size?term:"分组");
+    trigger.style?.setProperty("--sw-accent",tone(selected));
     if(caption.textContent!==text)caption.textContent=text;
     trigger.title=selected?"当前分组 · "+selected+"，切换分组":groups.size?"筛选分组":"管理分组";
     trigger.setAttribute("aria-label",trigger.title);
@@ -90,6 +111,11 @@
       row.setAttribute("role","menuitemradio");
       row.setAttribute("aria-checked",String(selected===name));
       row.title=name||"全队";
+      if(name){
+        const dot=element("span","sw-dot");
+        dot.setAttribute("aria-hidden","true");dot.style.color=tone(name);
+        row.append(dot);
+      }
       row.append(element("span","sw-label",name||(selected?"全队 · 清除筛选":"全队")),
         element("span","sw-count",count+" 人"));
       menu.append(row);
@@ -158,6 +184,9 @@
 }
 #sw-team .sw-scope .sw-trigger{display:flex;min-width:0;max-width:100%;gap:3px;padding:3px 5px;border-radius:7px}
 #sw-team .sw-scope .sw-trigger:is(.sw-picked,[aria-expanded=true]){color:var(--ink);background:var(--wash);box-shadow:inset 0 0 0 1px var(--rule)}
+#sw-team .sw-scope .sw-dot,#sw-team .sw-scope .sw-trigger.sw-picked:before{content:"";width:6px;height:6px;
+ flex:none;border-radius:50%;background:currentColor}
+#sw-team .sw-scope .sw-trigger.sw-picked:before{color:var(--sw-accent)}
 #sw-team .sw-scope .sw-label{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #sw-team .sw-scope .sw-mark{flex:none;text-align:center;width:12px;color:var(--hint)}
 #sw-team .sw-scope .sw-list{position:absolute;left:clamp(0px,var(--sw-anchor,0px),max(0px,100% - 220px));top:calc(100% + 4px);z-index:8;padding:4px;
@@ -193,5 +222,5 @@
     if(root.parentNode!==top)top.append(root);
     reflect();
   }
-  window.SwarmScope=Object.freeze({sync,get name(){return selected},choose,allows,matches,labels,mount});
+  window.SwarmScope=Object.freeze({sync,get name(){return selected},get term(){return term},tone,choose,allows,matches,labels,mount});
 })();

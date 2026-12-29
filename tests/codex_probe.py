@@ -52,9 +52,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   print("MCP app resource OK",len(text.encode('utf8')))
   thread=request(5,'thread/start',cwd=tmp,ephemeral=True,sandbox="read-only")['thread']['id']
   hooks=request(14,'hooks/list',threadId=thread)
-  assert 'team_context' in json.dumps(hooks), 'UserPromptSubmit hook was not discovered'
-  print("PASS native team hook discovery (trust remains user controlled)")
-  result=request(6,'mcpServer/tool/call',threadId=thread,server="swarm",tool="open_board",arguments={"project":tmp,"title":"自检","model":"test"})
+  assert 'team_context' not in json.dumps(hooks), 'Unexpected UserPromptSubmit hook'
+  print("PASS no implicit prompt hook")
+  result=request(6,'mcpServer/tool/call',threadId=thread,server="swarm",tool="open_board",arguments={"project":tmp,"title":"自检","model":"test","team_name":"Probe","user_requested":True})
   assert result["structuredContent"]["title"]=="自检" and result['structuredContent']['team']['enabled']
   assert '打开侧边栏' in text and 'SwarmIdentity' in text
   assert {"team_mode","team_board"}.issubset(status[0]["tools"])
@@ -69,7 +69,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
    return request(i,'mcpServer/tool/call',threadId=which,server='swarm',tool=name,arguments=args)['structuredContent']
   enabled=tool(8,thread,'team_mode',{'action':'status'})
   assert enabled['enabled'] and enabled['roster'][0]['thread_id']==thread
-  assert "team_mode" in tool(15,thread,'team_context',{'session_id':thread})['hookSpecificOutput']['additionalContext']
+  assert tool(15,thread,'team_context',{'session_id':thread})=={}
+  assert enabled['team_name']=="Probe"
   assert tool(9,thread,"team_board",{})['room']==current
   second=request(10,'thread/start',cwd=tmp,ephemeral=True,sandbox="read-only")['thread']['id']
   assert not tool(11,second,"team_mode",{'action':'status'})['enabled']

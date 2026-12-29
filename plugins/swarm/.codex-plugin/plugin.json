@@ -1,7 +1,7 @@
 {
   "name": "swarm",
-  "version": "0.2.0-beta.10",
-  "description": "同一条 Codex 对话保留固定团队。按个人或小组分工，自动接续后续任务，在侧栏查看每位成员当前的工作。",
+  "version": "0.2.0-beta.11",
+  "description": "仅按用户明确要求开启蜂群。主 Agent 为团队和成员取名、按职责分组，在同一目标内持续协作。",
   "author": {
     "name": "67-man"
   },
@@ -11,7 +11,7 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "蜂群 · Swarm 中文版",
-    "shortDescription": "可旋转的协作流线、分组导航与成员管理",
+    "shortDescription": "按需开启，主 Agent 取名分组，关系图展示部门协作",
     "longDescription": "通过独立的 Codex 工作线程拆分任务、互相点名和复核结果。需要 Node.js 与已登录的 Codex CLI，工作线程会消耗额度。",
     "category": "Productivity",
     "capabilities": [

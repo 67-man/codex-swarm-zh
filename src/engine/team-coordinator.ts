@@ -1,7 +1,8 @@
 import {z} from "zod/v4";
 import {COORDINATOR_INSTANCE_ID as LEAD} from "../shared/constants.js";
 import type {MemberRecord, SwarmRecord} from "../shared/contracts.js";
-import type {TeamState, TeamJob} from "../shared/team.js";
+import {teamName,groupName,groupLabel,type TeamState,type TeamJob,type TeamIdentity} from "../shared/team.js";
+export {teamName,groupName,groupLabel};
 import type {SwarmStore} from "../store/swarm-store.js";
 import type {WakeupScheduler} from "./wakeup-scheduler.js";
 import {onRoster} from "../shared/worker-count.js";
@@ -10,9 +11,6 @@ import {handlePattern,memberLabel,matchesMember} from "../shared/worker-name.js"
 
 export const address = z.string().trim().toLowerCase().regex(handlePattern);
 const name=address;
-export const groupName = z.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
-export const teamName=z.string().trim().min(1).max(36).regex(/^[^\p{Cc}\p{Cf}]+$/u);
-export const groupLabel=z.string().trim().max(16).regex(/^[^\p{Cc}\p{Cf}]*$/u);
 export const shortText=z.string().trim().max(32).regex(/^[^\p{Cc}\p{Cf}]*$/u);
 const group = z.strictObject({name:groupName,members:z.array(name).min(1)});
 const assignment = z.strictObject({
@@ -25,7 +23,8 @@ export const teamInput = z.strictObject({
   member:address.optional().describe("remove 只按在队成员的精确名字移出一人，不重建团队。"),
   instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional().describe("remove 可使用 status 中的在队成员实例标识。"),
   room:z.string().uuid().optional(), revision:z.number().int().positive().optional(),
-  team_name:teamName.optional().describe("仅在用户要求改名时填写，中英文均可。默认生成随机英文队名。"),
+  user_requested:z.literal(true).optional().describe("仅当用户明确要求蜂群处理该目标时，enable、resume、assign、返修传 true。旧团队和普通工作不构成授权。"),
+  team_name:teamName.optional().describe("首次启用由主 Agent 即兴取英文队名。沿用已有名称，用户指定中英文名优先。"),
   group_label:groupLabel.optional().describe("按任务自选分类称呼，如制作环节、交付模块、研究方向。没有必要就留空。"),
   groups:z.array(group).max(16).optional().describe("大型任务初次分工时按实际协作关系整理。完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
   positions:z.record(name,shortText).optional().describe("每位成员在项目中的简短职位，只在详情展示。"),
@@ -62,8 +61,8 @@ export class TeamCoordinator {
   constructor(private store: SwarmStore, private wakes: WakeupScheduler,
     private activate?: (room:string)=>void) {}
 
-  claim(room:string, thread:string, bridge:string, create=false) {
-    this.store.claimTeam(room,thread,bridge,create);
+  claim(room:string, thread:string, bridge:string, identity?:TeamIdentity) {
+    this.store.claimTeam(room,thread,bridge,identity);
     this.owners.set(room,bridge);
     this.activate?.(room);
     this.syncRoster(room);
@@ -77,15 +76,24 @@ export class TeamCoordinator {
 
   // A legacy team may contain independent nicknames. Keep the same threads,
   // messages and duties while using the current @identity everywhere.
-  syncRoster(room:string,briefs?:Map<string,string>) {
+  syncRoster(room:string,briefs?:Map<string,string>,departments?:Map<string,string>) {
     const state=this.store.teamState(room);
     if (!state || state.closedAt) return;
     const roster=this.store.listMembers(room,{includeKilled:false});
-    if (roster.every(m => state.names[m.instanceId]===memberLabel(m) && state.roles[m.instanceId])) return;
+    if (!departments?.size && roster.every(m => state.names[m.instanceId]===memberLabel(m,state.names[m.instanceId]) && state.roles[m.instanceId])) return;
     const current=this.store.getSwarm(room)!;
     this.store.changeTeam(room,this.bridge(room),undefined,t=>{
+      // Match the coordinator's order, independent of thread startup and storage order.
+      // Include one-shot members even when they have no follow-up jobs.
+      const live=new Set(roster.map(m=>m.instanceId));
+      for(const [id,department] of departments??[]){
+        if(!live.has(id))continue;
+        let group=t.groups.find(g=>g.name===department);
+        if(!group){group={name:department,members:[]};t.groups.push(group);}
+        if(!group.members.includes(id))group.members.push(id);
+      }
       for(const m of roster){
-        t.names[m.instanceId]=memberLabel(m);
+        t.names[m.instanceId]=memberLabel(m,t.names[m.instanceId]);
         if(t.roles[m.instanceId]) continue;
         const plan=current.plan?.tasks?.[m.logicalName];
         t.roles[m.instanceId]=plan || briefs?.get(m.instanceId)?.trim().slice(0,320) || (m.role==="coordinator" ? "分工、整合与验收" :
@@ -148,7 +156,7 @@ export class TeamCoordinator {
         const note=state.work?.[id];
         const noteText=note&&note.turn===m.lastCompletedTurnId&&note.job===current?.id?note.text:undefined;
         const position=state.positions?.[id]??m.profile?.position;
-        return {name:m.logicalName,display_name:memberLabel(m),instance_id:id,thread_id:m.threadId,
+        return {name:m.logicalName,display_name:memberLabel(m,state.names[id]),instance_id:id,thread_id:m.threadId,
           position:position||(m.role==="coordinator"?"协调者":undefined),
           current_work:noteText||job?.summary||undefined,
           work_note:noteText,job_id:job?.id,last_work:latest?.summary||latest?.text?.slice(0,60),
