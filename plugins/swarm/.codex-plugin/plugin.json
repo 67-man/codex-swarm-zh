@@ -11,7 +11,7 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "蜂群 · Swarm 中文版",
-    "shortDescription": "平面关系图、按组派工、交接记录与成员管理",
+    "shortDescription": "可旋转关系图、分组联动与单独移出成员",
     "longDescription": "通过独立的 Codex 工作线程拆分任务、互相点名和复核结果。需要 Node.js 与已登录的 Codex CLI，工作线程会消耗额度。",
     "category": "Productivity",
     "capabilities": [

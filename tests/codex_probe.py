@@ -61,7 +61,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   placer=status[0]["tools"]["team_board"]["_meta"]
   assert {"type":"thread"} in placer["openai/ui"]["entrypoints"]
   resource=request(7,'mcpServer/resource/read',server='swarm',uri=placer["ui"]["resourceUri"])["contents"][0]
-  assert 'SwarmTeam' in resource['text']
+  assert all(x in resource['text'] for x in ("SwarmTeam","SwarmScope","SwarmGroups","SwarmComb","sc-group","sc-pulse","移出团队"))
+  assert "remove" in status[0]["tools"]["team_mode"]["inputSchema"]["properties"]["action"]["enum"]
   assert resource["_meta"]["openai/ui"]["preferredDisplayMode"]=="fullscreen"
   current=result['structuredContent']['room']
   def tool(i,which,name,args):
