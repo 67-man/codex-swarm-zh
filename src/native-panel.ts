@@ -14,7 +14,7 @@ import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engin
 import {memberLabel} from "./shared/worker-name.js";
 import {workerCount,workerPolicy} from "./shared/worker-count.js";
 const teamBoardInput=z.strictObject({view:z.literal("network").optional()});
-const uri="ui://swarm-zh/v0.2.0-beta.6/board.html",mimeType="text/html;profile=mcp-app";
+const uri="ui://swarm-zh/v0.2.0-beta.7/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,

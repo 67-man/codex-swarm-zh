@@ -45,38 +45,57 @@ test("both panel variants expose a labeled inline sidebar control",()=>{
 });
 function geometry(){
   const window={};
-  runInNewContext(load("globe.js"),{window});
-  return window.SwarmGlobe;
+  runInNewContext(load("plane.js"),{window});
+  return window.SwarmPlane;
 }
-test("one marker per person, lead remains fixed under rotation",()=>{
-  const sphere=geometry();
-  for(const n of [1,2,3,4,5,6,7,9,17,18,33,66,101]){
-    const world=sphere.points(n);
-    assert.equal(world.length,n);
-    assert.equal(new Set(world.map(p=>p.join("/"))).size,n);
-    for(const p of world.slice(1))assert(Math.abs(Math.hypot(...p)-1)<1e-8);
-    for(const width of [213,267,319,433,565,704,1600]){
-      for(const [yaw,pitch] of [[0,0],[1.22,.83],[-.27,-.4],[4.23,1.57]]){
-        const cam=sphere.camera(width,334,yaw,pitch),points=world.map(cam.project);
-        assert.equal(points[0].x,width/2);assert.equal(points[0].y,167);
-        for(const p of points)assert(Math.hypot(p.x-cam.ox,p.y-cam.oy)<=cam.radius+.0001);
+test("fixed circular seating fits every member, including teams of eight",()=>{
+  const plane=geometry();
+  for(const count of [1,2,3,4,5,6,7,8,9,10,11,12,13,17,33,66,101]){
+    for(const width of [192,213,237,267,283,291,319,375,460,565,704,1600]){
+      for(const height of [215,292,350,522,710]){
+        const g=plane.layout(count,width,height);
+        assert.equal(g.centers.length,count);assert.equal(g.width,width);
+        assert.equal(g.centers[0].x,width/2);assert.equal(g.centers[0].y,g.height/2);
+        for(const [i,p] of g.centers.entries()){
+          assert(p.x>=g.w/2&&p.x<=g.width-g.w/2&&p.y>=g.h/2&&p.y<=g.height-g.h/2);
+          for(const q of g.centers.slice(0,i)){
+            assert(Math.abs(p.x-q.x)>=g.w||Math.abs(p.y-q.y)>=g.h,"overlap "+[count,width,height]);
+          }
+        }
+        if(count<12){
+          const ds=plane.veil(g,1.6).join("");
+          assert(!/NaN|Infinity/.test(ds));
+          if(count>1)assert(ds.length>30);
+        }
       }
     }
   }
 });
-test("sphere lines and animated facets are deterministic with no raster image dependency",()=>{
-  const g=geometry(),cam=g.camera(277,335,0,.2),world=g.points(11);
-  const points=world.map(p=>({...cam.project(p),worldX:p[0],worldY:p[1]}));
-  const mesh=t=>g.facets(t,cam,points).join("");
-  assert.notEqual(mesh(0),mesh(.25));assert.equal(mesh(0),mesh(0));
-  assert(!/NaN|Infinity/.test(mesh(1)+g.shell(g.wireframe(),cam).join("")));
-  for(let i=0;i<points.length;i++)for(let j=i+1;j<points.length;j++){
-    const p=points[i],q=points[j],edge=g.edge(p,q,1,i+j,cam);
-    assert.equal(edge.at(0).x,p.x);assert.equal(edge.at(1).x,q.x);
-    assert.notEqual(edge.d,g.edge(q,p,1,i+j,cam).d);
-    assert(!/NaN|Infinity/.test(edge.d+edge.ribbon+edge.stroke(.12,.8)));
+test("only the optical layer moves, all fibres converge at real endpoints",()=>{
+  const p=geometry(),g=p.layout(4,287,337),saved=JSON.stringify(g);
+  for(let i=0;i<4;i++)for(let j=i+1;j<4;j++){
+    const e=p.path(g,i,j);
+    assert.notEqual(p.weave(e,1,true).bands.join(""),p.weave(e,2,true).bands.join(""));
+    for(const t of [0,1.6,3.7,100]){
+      for(const lane of [-1,0,1]){
+        assert(p.dist(p.strand(e,t,0,lane,1),e.p)<1e-6);
+        assert(p.dist(p.strand(e,t,1,lane,1),e.q)<1e-6);
+      }
+      for(const reverse of [true,false]){
+        for(const ray of p.signal(e,t,.51,reverse))for(const pt of ray.points)assert(Number.isFinite(pt.x+pt.y));
+      }
+      assert.equal(p.signal(e,t,1.01,false).length,0);
+    }
   }
-  for(const file of ["globe.js","comb.js"])assert(!/new Image|drawImage|createElement\("canvas"|fetch\(|data:image|\.png/.test(load(file)));
+  assert.equal(JSON.stringify(g),saved);
+  assert.notEqual(p.veil(g,2).join(""),p.veil(g,3).join(""));
+});
+test("graph has no transport, movable camera or raster background",()=>{
+  for(const file of ["comb.js","plane.js"]){
+    assert(!/drawImage|createElement\("canvas"|fetch\(|data:image|\.png|\.sc-scrub|\.sc-controls|\.sc-transport|\.sc-spin|\.sc-legend|\.sc-signalbars|\.sc-time|\.sc-work\{/.test(load(file)));
+  }
+  assert(!/id="controls"|id="replay"|function graph\(/.test(load("basic.html")));
+  assert(load("comb.js").includes("bee(m.name)"));
 });
 
 function network(){
@@ -142,14 +161,17 @@ test("waits carry no payload and dependencies are traced through the original di
   assert.equal(net.history({posts:[...d.posts,fake]},roster).frames.length,5);
   assert.equal(net.history({posts:d.posts.slice(2)},roster).frames.length,1);
 });
-test("group order is stable and repeated transfers stay on separate directional routes",()=>{
+test("both directions share a fixed route and preserve original post order",()=>{
   const net=network();
   const group=[{name:"校对",members:["小雨","Ben"]}];
   const members=net.order([roster[1],roster[0],roster[2],roster[3]],group);
   assert.equal(Array.from(members,m=>m.name).join("/"),"coordinator/Ben/小雨/Alice");
   const posts=[post(1,"Alice",["Ben"],"review"),post(2,"Alice",["Ben"],"done"),post(3,"Ben",["Alice"],"question")];
   const {frames}=net.history({posts},members);
-  const routes=geometry().cluster(net.links(frames),frames[0]);
-  assert.equal(routes.length,2);assert.equal(routes[0].count,2);assert.equal(routes[0].seq,1);
-  assert.equal(routes[1].from,"Ben");assert.equal(routes[1].to,"Alice");
+  const idx=new Map(members.map((m,i)=>[m.name,i]));
+  const tracks=geometry().group(frames,[],idx);
+  assert.equal(tracks.size,1);
+  const events=[...tracks.values()][0].events;
+  assert.equal(events.length,3);assert.equal(events[0].seq,1);
+  assert.equal(events[2].from,"Ben");assert.equal(events[2].to,"Alice");
 });

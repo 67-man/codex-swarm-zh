@@ -255,4 +255,15 @@ def translate(src,file):
     src=src.replace("The narrator\\'s view.json isn\\'t valid JSON yet.","概览文件的 JSON 格式有误。")
     src=src.replace("That link isn\\'t allowed here.","无法在此处打开该链接。")
     src=src.replace("' to ' + [...targets", "' 发给 ' + [...targets")
+    if file == "app.js":
+        # The native host polls even when the room is unchanged. Do not
+        # invalidate text ranges or reflow the title on the periodic tick.
+        def idempotent(m):
+            expr=m[1]
+            target=m[2]
+            value=m[3]
+            return expr+"{ const next="+value+"; if("+target+" !== next) "+target+"=next; }"
+        src=re.sub(r"(?m)^([ \t]*)(\$\('(?:swarm-title|tab-count-feed|tab-count-members)'\)\.(?:textContent|title)|live\.title)\s*=\s*([^\n;]+);\s*$",idempotent,src)
+        # The native graph is dormant while our planar surface is mounted.
+        src=src.replace("function renderGraph() {","function renderGraph() {\n    if (document.getElementById('sw-comb')) return;")
     return src

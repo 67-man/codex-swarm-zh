@@ -90,7 +90,10 @@
     for(const h of d.team?.handoffs||[]){
       if(h.state==="waiting"||(h.state!=="done"&&!targets.get(h.target)))wait(h.from,h.to,h);
     }
+    // Explicit handoffs win over a stale task dependency during polling.
+    const explicit=new Set((d.team?.handoffs||[]).map(h=>h.source+"/"+h.target));
     for(const j of jobs)for(const source of j.after||[]){
+      if(explicit.has(source+"/"+j.id))continue;
       const prev=jobs.find(p=>p.id===source);
       if(prev)wait(prev.owner,j.owner,{source,target:j.id,state:"waiting"});
     }

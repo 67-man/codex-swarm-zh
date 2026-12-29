@@ -7,7 +7,7 @@
   const ready = Promise.withResolvers();
   const state = {room:"", members:[], posts:[], title:"", project:"", archived:false, last:0};
   let next=0, mode="inline", closed=false, label="", route="", version=0, lastChange="", lastSeen=0;
-  let rosterKey="";
+  let rosterKey="",viewKey="";
   let shareView=false, lastView="", loaded=false;
   function reportView() {
     if(!shareView||closed||document.hidden||!state.room||!window.SwarmHive)return;
@@ -15,8 +15,8 @@
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
     const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:document.querySelectorAll(".msg-av.bee img,#sw-team .tm-bee").length,sidebarButton:get("codex-expand")?.textContent.trim(),tab:active.dataset.tab,mode,
-      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"globe",graphBuild:"0.2.0-beta.6",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-web"),
-      combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
+      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"planar",graphBuild:"0.2.0-beta.7",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-web"),
+      graphBees:document.querySelectorAll("#sw-comb .sc-cell .sp-bee").length,graphControls:document.querySelectorAll("#sw-comb input,#sw-comb .sc-transport").length,combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
       teamBees:document.querySelectorAll("#sw-team .tm-person img.tm-bee").length,effortRow:!!document.querySelector(".tm-effort")?.offsetHeight,effortCount:document.querySelectorAll(".tm-effort").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
     const str=JSON.stringify(data); if(str===lastView)return;
@@ -40,7 +40,7 @@
     return out?.structuredContent ?? JSON.parse(out?.content?.[0]?.text || "{}");
   }
   function theme(c={}) {
-    if(c.theme){
+    if(c.theme&&document.documentElement.dataset.theme!==c.theme){
       const root=document.documentElement;
       const dark=c.theme==="dark";
       const scheme=dark?{"background":"#1b1c1d","foreground":"#e3e3e3","secondary-foreground":"#c4c7c5","card":"#222427","secondary":"#34373a","muted":"#2a2c2f","muted-foreground":"#a8aaad","placeholder":"#8e9298","border":"rgba(255,255,255,.10)","card-border":"rgba(255,255,255,.13)","primary":"#a8c7fa","primary-foreground":"#062e6f","error":"#f2b8b5"}:{};
@@ -53,7 +53,7 @@
     if(c.displayMode){
       mode=c.displayMode==="fullscreen"?"fullscreen":"inline";
       const action=get('codex-expand');
-      if(action){
+      if(action&&action.getAttribute("aria-expanded")!==String(mode==="fullscreen")){
         const expanded=mode==="fullscreen";
         action.title=expanded?"收起侧边栏":"打开侧边栏";
         action.querySelector("span").textContent=action.title;
@@ -84,6 +84,10 @@
     rosterKey=identities;
     for(const post of d.posts)if(post.seq>state.last){state.posts.push(post);state.last=post.seq}
     state.runtime=d.runtime_version;state.team=d.team;state.editable=!!d.profile_editor;
+    const snapshotKey=JSON.stringify([d.room,d.title,d.members,d.archived,d.team,d.profile_editor,
+      d.worker_count,d.warning,state.last,!!window.SwarmHive?.beeSrc]);
+    if(snapshotKey===viewKey)return;
+    viewKey=snapshotKey;
     window.SwarmProfile.bind({...d,posts:state.posts},{
       call:async(name,args)=>value(await rpc("tools/call",{name,arguments:args})),
       refresh:async()=>{lastSeen=0;await sync();reportView()},
