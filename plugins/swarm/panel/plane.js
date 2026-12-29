@@ -81,6 +81,15 @@
         obstacles.push(centers[idx]);
       });
     }
+    // Keep the orbit independent of text length. The obstacle list holds
+    // these same objects, so the beam, arrow and click path use the same cut.
+    const tighten=(rect,size)=>{
+      if(!size)return;
+      rect.hitW=min(rect.w,max(size.w+7,32));rect.hitH=min(rect.h,max(size.h+6,26));
+      rect.w=min(rect.w,size.w);rect.h=min(rect.h,size.h);
+    };
+    centers.forEach((rect,i)=>tighten(rect,g.ink?.[i]));
+    headers.forEach((rect,i)=>tighten(rect,g.headings?.[i]));
     return {...g,centers,headers,obstacles};
   }
   const inside=(a,b,margin=1)=>abs(a.x-b.x)<b.w*b.scale/2+margin&&abs(a.y-b.y)<b.h*b.scale/2+margin;
@@ -198,7 +207,7 @@
     const p=g.centers[a],q=g.centers[b],len=dist(p,q)||1;
     const u=(p.y-q.y)/len,v=(q.x-p.x)/len;
     const outer=(p.x-g.cx)*u+(p.y-g.cy)*v;
-    const sign=p.pack===q.pack?(p.x>=g.cx?1:-1):!a?1:outer<0?-1:1;
+    const sign=p.pack===q.pack?(p.x>=g.cx?1:-1):!a?1:outer<-.5?-1:1;
     const base=p.pack===q.pack?p.w*1.45:a?min(len*.42,g.rx*.77):len*.195;
     const middle=mix(p,q,.5);
     let best,score=Infinity;
@@ -212,7 +221,13 @@
         }
       }
     }
-    for(const bend of [base,base*.46,-base,0,base+g.w,-base-g.w,base+g.w*1.65,-base-g.w*1.65]){
+    // Opposed groups have two equally valid sides around the lead. A
+    // single continuous arc outside its bounding circle is stable even if
+    // the host rounds its width up/down by a pixel during a refresh.
+    const opposed=g.centers.length===3&&a&&p.pack!==q.pack&&abs(outer)<.5;
+    const bends=[base,base*.46,-base,0,base+g.w,-base-g.w,base+g.w*1.65,-base-g.w*1.65];
+    if(opposed)bends.unshift(hypot(g.centers[0].w,g.centers[0].h)+21);
+    for(const bend of bends){
       const c={x:middle.x+sign*u*bend,y:middle.y+sign*v*bend};
       const raw={p,c,q},e=sub(raw,clip(raw,true),clip(raw,false));
       const span=dist(e.p,e.q);
@@ -251,5 +266,60 @@
     return {p:at(e,where(u)),opacity:min(1,t*9,(1-t)*8),
       segments:stops.slice(1).map((b,j)=>slice(e,stops[j],b))};
   }
-  window.SwarmPlane=Object.freeze({layout,project,path,arrow,signal,at,xy,dist,clamp,TILT});
+  // Measure the route only when the user moves it. Sample by distance, so
+  // the travelling highlights neither bunch up on bends nor skip a detour.
+  function filament(track,g){
+    const n=clamp(Math.ceil(track.len/4.6),21,64);
+    const bins=[{...track.p,s:0}];
+    for(let i=1;i<=n;i++){
+      const p=at(track,i/n),q=bins[i-1];
+      bins.push({...p,s:q.s+dist(q,p)});
+    }
+    const len=bins[n].s,points=[];
+    const curve={len,samples:bins};
+    const obstacles=g.obstacles.filter(o=>abs(o.x-(track.p.x+track.q.x)/2)<len*.6+o.w&&
+      abs(o.y-(track.p.y+track.q.y)/2)<len*.6+o.h);
+    for(let i=0;i<=n;i++){
+      const u=i/n,p=trace(curve,u);
+      const a=trace(curve,max(0,u-.6/n)),b=trace(curve,min(1,u+.6/n));
+      const L=dist(a,b)||1;
+      let room=min(p.x,g.width-p.x,p.y,g.height-p.y);
+      for(const o of obstacles){
+        const x=max(0,abs(p.x-o.x)-o.w*o.scale/2),y=max(0,abs(p.y-o.y)-o.h*o.scale/2);
+        room=min(room,hypot(x,y));
+      }
+      // The envelope tapers at the two real endpoints, including on short
+      // links. Leave space for labels and for the static direction marker.
+      const fade=i===0||i===n?0:sin(PI*u)**.78;
+      const radius=min(fade*min(8.35,len*.092),max(0,room-1.75));
+      points.push({x:p.x,y:p.y,nx:(a.y-b.y)/L,ny:(b.x-a.x)/L,radius,u,fade});
+    }
+    return {points,len,cycles:clamp(len/112,.88,3.5),period:clamp(2.1+len/152,2.45,4.25)};
+  }
+  // Silver caustics belong to the line, not to the message queue. Two
+  // moving folds and an inner thread breathe at different rates. A narrow
+  // specular edge tapers to zero, without a dot that might imply a new post.
+  function current(f,t,reverse,seed,strength=1){
+    const phase=t/f.period+seed,wave=TAU*phase;
+    const strands=["","",""],front=[],back=[];
+    const coord=(p,d)=>round((p.x+p.nx*d)*100)/100+" "+round((p.y+p.ny*d)*100)/100;
+    for(const p of f.points){
+      const u=reverse?1-p.u:p.u;
+      const a=u*f.cycles*TAU;
+      const drift=.19*sin(.68*a-.82*wave)+.10*cos(1.47*a-.69*wave+seed*3.7);
+      const fold=.64*sin(.81*a-wave)+.18*sin(1.47*a-1.33*wave+.8);
+      const cross=.55*cos(a*.96-wave*.78+seed*4.3);
+      const r=p.radius*strength;
+      const x=r*(drift+fold)*.895,y=r*(drift-fold*.84),z=r*(drift+cross);
+      const cmd=p.u===0?"M":"L";
+      strands[0]+=cmd+coord(p,x);
+      strands[1]+=cmd+coord(p,y);
+      strands[2]+=cmd+coord(p,z);
+      const gleam=.5+.5*cos(a*1.32-wave*1.58+.52*sin(a*.64-wave*.5));
+      const width=p.fade*(.08+1.13*gleam**3)*strength;
+      front.push(coord(p,x+width));back.push(coord(p,x-width));
+    }
+    return {strands,shine:"M"+front.join("L")+"L"+back.reverse().join("L")+"Z"};
+  }
+  window.SwarmPlane=Object.freeze({layout,project,path,arrow,signal,filament,current,at,xy,dist,clamp,TILT});
 })();

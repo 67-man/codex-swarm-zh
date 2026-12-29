@@ -15,8 +15,8 @@
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
     const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:state.members.length,rosterSize:state.members.length,sidebarButton:get("codex-expand")?.textContent.trim(),tab:active.dataset.tab,mode,
-      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"orbit",graphBuild:"0.2.0-beta.9",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-links"),groupCount:state.team?.groups?.length||0,graphGroups:document.querySelectorAll("#sw-comb .sc-group").length,filtered:!!window.SwarmScope.name,
-      graphBees:document.querySelectorAll("#sw-comb .sc-cell .sp-bee").length,graphControls:document.querySelectorAll("#sw-comb input,#sw-comb .sc-transport").length,combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
+      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"orbit",graphBuild:"0.2.0-beta.10",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-links"),groupCount:state.team?.groups?.length||0,graphGroups:document.querySelectorAll("#sw-comb .sc-group").length,filtered:!!window.SwarmScope.name,
+      graphMotion:get("sw-comb")?.dataset.motion,flowLinks:document.querySelectorAll("#sw-comb .sc-current").length,graphBees:document.querySelectorAll("#sw-comb .sp-bee").length,graphControls:document.querySelectorAll("#sw-comb input,#sw-comb .sc-transport").length,combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
       teamBees:document.querySelectorAll("#sw-team .tm-person img.tm-bee").length,effortRow:!!document.querySelector(".tm-effort")?.offsetHeight,effortCount:document.querySelectorAll(".tm-effort").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
     const str=JSON.stringify(data); if(str===lastView)return;
@@ -117,7 +117,7 @@
     if(Date.now()-lastSeen<650)return;
     for(let batch=0;batch<12;batch++){
       const cursor=state.last;
-      const d=value(await rpc("tools/call",{name:"view_state",arguments:{room:state.room,after:cursor,mode}}));
+      const d=value(await rpc("tools/call",{name:"view_state",arguments:{room:state.room,after:cursor,mode,graph_motion:window.SwarmComb.motion()}}));
       update(d);
       lastSeen=Date.now();
       if(state.last>=d.total||cursor===state.last)break;

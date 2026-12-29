@@ -901,3 +901,18 @@ test("seven to six without a new post keeps every live list and header consisten
  assert.equal(store.listMembers(sid).length,7,"historical identity is retained");
  assert(!after.members.some(m=>m.instance_id===get(4).instanceId));
 });
+
+test("the standard heartbeat can verify a visible moving graph without adding messages",async t=>{
+ const {rpc,history,read}=await boardTeam(t,2);
+ const before=history().length;
+ for(const frames of [16,42]){
+   const motion={state:"flowing",links:2,frames};
+   await rpc("view_state",{room:sid,after:before,mode:"fullscreen",graph_motion:motion});
+   const status=await rpc("panel_status");
+   assert.deepEqual(status.graph_motion,motion);
+   assert(status.active&&status.ready);
+ }
+ await read();
+ assert.equal((await rpc("panel_status")).graph_motion,undefined);
+ assert.equal(history().length,before);
+});

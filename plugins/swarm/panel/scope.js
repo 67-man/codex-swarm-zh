@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   let room="",term="",selected="",groups=new Map(),total=0,editable=false,notifying=false;
-  let root,trigger,caption,mark,menu;
+  let root,back,trigger,caption,menu;
 
   function changed(){
     // A synchronous redraw can feed the same snapshot back through sync().
@@ -48,12 +48,11 @@
   function reflect(){
     if(!root)return;
     root.hidden=!groups.size&&!editable;
+    root.classList.toggle("sw-in-group",!!selected);
+    back.hidden=!selected;
     const text=selected||"分组";
     if(caption.textContent!==text)caption.textContent=text;
-    const glyph=selected?"×":"▾";
-    if(mark.textContent!==glyph)mark.textContent=glyph;
-    mark.title=selected?"清除筛选":"";
-    trigger.title=selected?"当前分组 · "+selected+"，按 Delete 清除":groups.size?"筛选分组":"管理分组";
+    trigger.title=selected?"当前分组 · "+selected+"，切换分组":groups.size?"筛选分组":"管理分组";
     trigger.setAttribute("aria-label",trigger.title);
     trigger.setAttribute("aria-haspopup",groups.size?"menu":"dialog");
     trigger.classList.toggle("sw-picked",!!selected);
@@ -105,17 +104,34 @@
     if(!groups.size){manage();return}
     // The trigger is between the title and the activity summary. Clamp the
     // menu against the full header even when a very short title puts it left.
-    if(root.style)root.style.setProperty("--sw-anchor",root.offsetLeft+"px");
+    if(root.style)root.style.setProperty("--sw-anchor",trigger.offsetLeft+"px");
     fill();menu.hidden=false;trigger.setAttribute("aria-expanded","true");
     menu.querySelector('[aria-checked="true"]')?.focus();
   }
+  function backToTeam(){
+    choose("");
+    trigger.focus({preventScroll:true});
+  }
+  function escape(e){
+    if(e.key!=="Escape"||e.repeat||e.isComposing||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||
+       !root.isConnected||(!selected&&menu.hidden))return;
+    const target=e.target===document?document.activeElement:e.target;
+    // Check before the host closes its own menu. A single Escape should
+    // dismiss just the topmost layer, even if that layer restores focus.
+    if(target?.closest?.('input,textarea,select,[role="textbox"],[contenteditable]:not([contenteditable="false"]),dialog')||
+       document.querySelector('dialog[open],#sw-team .tm-menu[open],[role="dialog"]:not(dialog,[hidden],.hidden,[aria-hidden="true"])'))return;
+    e.preventDefault();
+    e.stopPropagation();
+    if(!menu.hidden)close(true);
+    else backToTeam();
+  }
   function keydown(e){
     if(menu.hidden){
+      if(e.target!==trigger)return;
       if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();open()}
-      if(e.key==="Delete"&&selected){e.preventDefault();choose("")}
+      if(e.key==="Delete"&&selected){e.preventDefault();backToTeam()}
       return;
     }
-    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();close(true);return}
     const items=[...menu.children],i=items.indexOf(e.target),n=items.length;
     const next={ArrowDown:(i+1)%n,ArrowUp:(i+n-1)%n,Home:0,End:n-1}[e.key];
     if(Number.isInteger(next)){e.preventDefault();items[next].focus()}
@@ -125,14 +141,25 @@
       const style=document.createElement("style");
       style.textContent=`
 #sw-team .tm-top:has(>.sw-scope){position:relative}
-#sw-team .sw-scope{flex:none;min-width:0;max-width:min(116px,30%)}
-@container (max-width:350px){#sw-team .tm-top:has(>.sw-scope:not([hidden])) .tm-fold{max-width:34%}}
-#sw-team .sw-scope .sw-trigger{display:flex;max-width:100%;gap:3px;padding:3px 5px;border-radius:7px}
+#sw-team .sw-scope{display:flex;align-items:center;gap:4px;flex:none;min-width:0;max-width:min(116px,30%)}
+#sw-team .sw-scope.sw-in-group{max-width:min(248px,54%)}
+#sw-team .sw-scope .sw-back{flex:none;padding:4px 7px;font-weight:600;color:var(--ink);background:var(--wash);
+ box-shadow:inset 0 0 0 1px var(--rule);border-radius:7px}
+#sw-team .sw-scope .sw-back:hover{background:color-mix(in srgb,var(--ink) 10%,transparent)}
+@container (max-width:350px){
+ #sw-team .tm-top:has(>.sw-scope:not([hidden])) .tm-fold{max-width:34%}
+ #sw-team .tm-top:has(>.sw-scope.sw-in-group) :is(.tm-fold,.tm-pencil){display:none}
+ #sw-team .sw-scope.sw-in-group{max-width:calc(100% - 88px)}
+}
+@container (max-width:242px){
+ #sw-team .tm-top:has(>.sw-scope.sw-in-group) .tm-summary{display:none}
+ #sw-team .sw-scope.sw-in-group{max-width:calc(100% - 42px)}
+ #sw-team .sw-scope .sw-back{padding-inline:4px}
+}
+#sw-team .sw-scope .sw-trigger{display:flex;min-width:0;max-width:100%;gap:3px;padding:3px 5px;border-radius:7px}
 #sw-team .sw-scope .sw-trigger:is(.sw-picked,[aria-expanded=true]){color:var(--ink);background:var(--wash);box-shadow:inset 0 0 0 1px var(--rule)}
 #sw-team .sw-scope .sw-label{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #sw-team .sw-scope .sw-mark{flex:none;text-align:center;width:12px;color:var(--hint)}
-#sw-team .sw-scope .sw-picked .sw-mark{font-size:15px;line-height:17px;width:17px;border-radius:50%}
-#sw-team .sw-scope .sw-picked .sw-mark:hover{color:var(--ink);background:var(--rule)}
 #sw-team .sw-scope .sw-list{position:absolute;left:clamp(0px,var(--sw-anchor,0px),max(0px,100% - 220px));top:calc(100% + 4px);z-index:8;padding:4px;
  width:min(220px,100%,calc(100vw - 18px));max-height:min(54vh,352px);overflow:auto;
  scrollbar-width:thin;border:1px solid var(--rule);border-radius:11px;background:var(--paper);box-shadow:0 7px 22px #0002}
@@ -146,20 +173,22 @@
 `;
       document.head.append(style);
       root=element("div","sw-scope");
-      caption=element("span","sw-label");mark=element("span","sw-mark");
+      back=button("sw-back",backToTeam);
+      back.textContent="← 返回全队";
+      back.setAttribute("aria-label","返回全队");
+      back.title="返回全队（Esc）";
+      caption=element("span","sw-label");
+      const mark=element("span","sw-mark","▾");
       mark.setAttribute("aria-hidden","true");
-      trigger=button("sw-trigger",e=>{
-        if(selected&&e.target===mark)choose("");
-        else if(menu.hidden)open();
-        else close();
-      });
+      trigger=button("sw-trigger",()=>menu.hidden?open():close());
       trigger.setAttribute("aria-expanded","false");trigger.append(caption,mark);
       menu=element("div","sw-list");menu.hidden=true;
       menu.setAttribute("role","menu");menu.setAttribute("aria-label","分组筛选");
-      root.append(trigger,menu);root.addEventListener("keydown",keydown);
+      root.append(back,trigger,menu);root.addEventListener("keydown",keydown);
       const outside=e=>{if(!root.contains(e.target))close()};
       document.addEventListener("click",outside);
       document.addEventListener("focusin",outside);
+      document.addEventListener("keydown",escape,true);
     }
     if(root.parentNode!==top)top.append(root);
     reflect();

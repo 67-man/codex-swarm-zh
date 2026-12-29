@@ -11499,7 +11499,7 @@ function deriveOwnedWritableRoots(workspacePath, ownedPaths) {
 // src/shared/constants.ts
 import os2 from "node:os";
 import path4 from "node:path";
-var CODEX_SWARM_VERSION = "0.2.0-beta.9";
+var CODEX_SWARM_VERSION = "0.2.0-beta.10";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -12103,7 +12103,7 @@ var TeamCoordinator = class {
 
 // src/native-panel.ts
 var teamBoardInput = external_exports.strictObject({ view: external_exports.literal("network").optional() });
-var uri = "ui://swarm-zh/v0.2.0-beta.9/board.html";
+var uri = "ui://swarm-zh/v0.2.0-beta.10/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var teamUri = uri.replace("/board.html", "/team.html");
@@ -12122,7 +12122,12 @@ var open = external_exports.strictObject({
   coordinator_effort: external_exports.enum(effortLevels).optional().describe("当前主会话实际档位；未确认时省略。新建同模型成员默认继承。"),
   team_mode: external_exports.literal(true).optional().describe("兼容旧版调用。打开蜂群就会持续协作，无需另开模式。")
 });
-var state = external_exports.strictObject({ room, after: external_exports.number().int().nonnegative().default(0), mode: external_exports.enum(["inline", "fullscreen"]).optional() });
+var graphMotion = external_exports.strictObject({
+  state: external_exports.enum(["flowing", "reduced", "hidden", "archive", "empty"]),
+  links: external_exports.number().int().nonnegative(),
+  frames: external_exports.number().int().nonnegative()
+});
+var state = external_exports.strictObject({ room, graph_motion: graphMotion.optional(), after: external_exports.number().int().nonnegative().default(0), mode: external_exports.enum(["inline", "fullscreen"]).optional() });
 var result = (d, ui = false) => ({ structuredContent: d, content: [{ type: "text", text: JSON.stringify(d) }], ...ui ? { _meta: meta } : {} });
 var schema = (v) => external_exports.toJSONSchema(v, { io: "input" });
 var direct = external_exports.strictObject({ room, instance_id: external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional(), name: address, text: external_exports.string().trim().min(1).max(8e3) });
@@ -12443,7 +12448,7 @@ var NativePanel = class {
     if (name2 === "view_state") {
       const a = state.parse(raw), data = this.snapshot(a.room, a.after);
       if (a.mode) {
-        this.viewed.set(a.room, { mode: a.mode, time: Date.now() });
+        this.viewed.set(a.room, { mode: a.mode, time: Date.now(), motion: a.graph_motion });
       }
       return result(data);
     }
@@ -12465,7 +12470,7 @@ var NativePanel = class {
     if (name2 === "panel_status") {
       const v = this.viewed.get(this.lastRoom);
       const active = !!this.active && this.lastRoom === this.active && this.store.getSwarm(this.active)?.status === "ACTIVE";
-      return result({ ...workerPolicy, room: this.lastRoom, active, team_mode: active && !!this.store.teamState(this.active), mode: v?.mode ?? "no-handshake", last_sync_ms: v?.time ?? null, ready: !!v && Date.now() - v.time < 3e4 });
+      return result({ ...workerPolicy, room: this.lastRoom, active, team_mode: active && !!this.store.teamState(this.active), mode: v?.mode ?? "no-handshake", last_sync_ms: v?.time ?? null, graph_motion: v?.motion, ready: !!v && Date.now() - v.time < 3e4 });
     }
     return null;
   }

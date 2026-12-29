@@ -264,6 +264,9 @@ def translate(src,file):
             value=m[3]
             return expr+"{ const next="+value+"; if("+target+" !== next) "+target+"=next; }"
         src=re.sub(r"(?m)^([ \t]*)(\$\('(?:swarm-title|tab-count-feed|tab-count-members)'\)\.(?:textContent|title)|live\.title)\s*=\s*([^\n;]+);\s*$",idempotent,src)
+        # "Clear filters" and jumping to a reference outside the selected
+        # group must remove that filter too. Local in-group jumps keep it.
+        src=src.replace("function clearFilters() {", "function clearFilters() {\n    if(window.SwarmScope.name)window.SwarmScope.choose('');")
         # Apply the same membership predicate before native pagination. Do not
         # mutate the real feed or remove members from the navigation model.
         src=src.replace("function filtersActive() {","function filtersActive() {\n    if(window.SwarmScope.name)return true;")
@@ -273,6 +276,12 @@ def translate(src,file):
         src=src.replace("visibleTeam.length ? String(visibleTeam.length) : ''","window.SwarmScope.name ? String(visibleTeam.filter(m=>window.SwarmScope.allows(m.name)).length) : visibleTeam.length ? String(visibleTeam.length) : ''")
         src=src.replace("function renderMembers() {", """document.addEventListener('swarm-scope-change',()=>{
     if(!state.snap)return;
+    for(const key of ['f-agent','f-mention']){
+      const control=$(key);
+      if(window.SwarmScope.name&&control.value&&!control.value.startsWith('@')&&!window.SwarmScope.allows(control.value)){
+        control.value='';control.classList.remove('set');
+      }
+    }
     renderMeta();renderFeed(new Set(),{forceFull:true});
     if(state.tab==='members')renderMembers();
   });

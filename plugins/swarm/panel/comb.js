@@ -4,7 +4,7 @@
   "use strict";
   const {el,button,bee,people,open}=window.SwarmProfile;
   const {title,history,types,scene,traffic}=window.SwarmNetwork;
-  const {layout,project,path,arrow,signal,at,clamp,TILT}=window.SwarmPlane;
+  const {layout,project,path,arrow,signal,filament,current,at,clamp,TILT}=window.SwarmPlane;
   const scope=window.SwarmScope;
   const css=document.createElement("style");
   css.textContent=`
@@ -18,7 +18,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
 #sw-comb,.sc-history{
  --sc-fg:var(--sw-fg,var(--fg,CanvasText));--sc-muted:var(--sw-fg-muted,var(--muted,GrayText));
  --sc-bg:var(--sw-bg,var(--bg,Canvas));--sc-border:var(--sw-line,var(--line,#8884));
- --sc-hover:light-dark(#eee3d7,#493b32);--sc-hover-fg:light-dark(#70431f,#f1d4b8);
+ --sc-hover-fg:light-dark(#895130,#edc4a0);
  color:var(--sc-fg);font-size:13px;line-height:1.4}
 #sw-comb{position:relative;min-width:0;max-width:100%;width:100%;overflow:auto;scrollbar-width:thin;
  isolation:isolate;background:transparent;overscroll-behavior:contain;scrollbar-color:var(--sc-border) transparent}
@@ -29,14 +29,27 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
 #sw-comb .sc-scene{touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;outline:none}
 #sw-comb .sc-scene:focus-visible{outline:1px solid var(--sc-border);outline-offset:-2px;border-radius:10px}
 #sw-comb .sc-scene.sc-dragging,#sw-comb .sc-dragging *{cursor:grabbing!important}
-#sw-comb .sc-route{stroke:var(--sc-fg);opacity:.4;transition:opacity .16s}
-#sw-comb .sc-route.sc-dim{opacity:.085}
-#sw-comb .sc-route.sc-hot{opacity:.86}
-#sw-comb .sc-route .sc-line{stroke-width:var(--sc-weight)}
+#sw-comb .sc-route{stroke:var(--sc-fg);opacity:.91;transition:opacity .17s}
+#sw-comb .sc-route.sc-dim{opacity:.23}
+#sw-comb .sc-route.sc-hot{opacity:1}
+#sw-comb .sc-route .sc-line{stroke-width:var(--sc-weight);opacity:.26}
+#sw-comb .sc-route .sc-arrow{opacity:.8}
+#sw-comb .sc-route[data-flow=block] .sc-line{opacity:.69}
+#sw-comb .sc-current{pointer-events:none;stroke:color-mix(in srgb,var(--sc-fg) 75%,#95a5b6)}
+#sw-comb .sc-current .sc-silk-a{stroke-width:1;opacity:.67}
+#sw-comb .sc-current .sc-silk-b{stroke-width:.86;opacity:.55}
+#sw-comb .sc-current .sc-silk-c{stroke-width:.74;opacity:.37}
+#sw-comb .sc-current .sc-sheen{fill:color-mix(in srgb,var(--sc-fg) 82%,#97adc0);stroke:var(--sc-fg);stroke-width:1;stroke-opacity:.16;opacity:.98}
+#sw-comb .sc-hot .sc-current .sc-silk-b{opacity:.78}
+#sw-comb .sc-route[data-flow=block] .sc-current{opacity:.52}
+#sw-comb .sc-route.sc-busy .sc-silk-a{stroke-width:1.26;opacity:.9}
+#sw-comb .sc-route.sc-busy .sc-silk-c{opacity:.6}
+#sw-comb .sc-links.sc-busy-map .sc-route:not(.sc-hot,.sc-busy) .sc-current{opacity:.73}
+#sw-comb .sc-links.sc-busy-map .sc-route:not(.sc-hot,.sc-busy) .sc-silk-c{display:none}
 #sw-comb .sc-route[data-flow=block] .sc-line{stroke-dasharray:4 4}
 #sw-comb .sc-arrow{stroke-width:1.35}
 #sw-comb .sc-targets{pointer-events:none;stroke:transparent}
-#sw-comb .sc-edge{pointer-events:stroke;stroke-width:14;cursor:pointer;outline:none}
+#sw-comb .sc-edge{pointer-events:stroke;stroke-width:17;cursor:pointer;outline:none}
 #sw-comb .sc-light{stroke:light-dark(#4e5966,#f5f7fb);pointer-events:none;fill:none}
 #sw-comb .sc-packet{fill:light-dark(#455262,#fff);stroke:none}
 #sw-comb .sc-packet-outer{opacity:.19}
@@ -61,27 +74,26 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
 #sw-comb .sc-group.sc-compact{flex-direction:column;gap:2px;border-radius:12px;
  color:var(--sc-fg);font-weight:600;font-size:12.5px}
 #sw-comb .sc-compact .sc-label{max-width:100%}
-#sw-comb .sc-group:is(:hover,:focus-visible){background:color-mix(in srgb,var(--sc-fg) 5%,transparent);color:var(--sc-fg)}
+#sw-comb .sc-group:is(:hover,:focus-visible){background:transparent;color:var(--sc-fg);text-decoration:underline;text-underline-offset:3px}
 #sw-comb .sc-group:focus-visible{outline:1px solid currentColor}
 #sw-comb .sc-group *,#sw-comb .sc-chip *{pointer-events:none}
 #sw-comb .sc-cell{position:absolute;display:grid;place-items:center;padding:0;margin:0;appearance:none;
- background:transparent;border:0;border-radius:10px;transform:none;translate:none;box-shadow:none;
+ background:transparent!important;border:0;border-radius:5px;transform:none;translate:none;box-shadow:none!important;
+ grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;
  font:inherit;color:var(--sc-fg);cursor:pointer;overflow:visible;outline:none;touch-action:none;transition:none}
-#sw-comb .sc-chip{display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;
- background:transparent;max-width:100%;height:30px;min-width:0;border-radius:9px;padding:3px 7px;
- box-shadow:none;transition:background-color .16s,color .16s;pointer-events:none}
-#sw-comb .sc-chip .sp-bee{width:25px;height:21px;object-fit:contain;image-rendering:pixelated;flex:none}
-#sw-comb .sc-name{font-size:12.5px;font-weight:550;letter-spacing:.005em;overflow:hidden;text-overflow:ellipsis;min-width:0}
-#sw-comb .sc-cell:is(:hover,:focus-visible,[aria-pressed=true]) .sc-chip{
- background:var(--sc-hover);color:var(--sc-hover-fg)}
-#sw-comb .sc-cell:focus-visible .sc-chip{outline:1px solid currentColor;outline-offset:2px}
+#sw-comb .sc-chip{display:inline-flex;align-items:center;justify-content:center;gap:3px;white-space:nowrap;
+ width:max-content;max-width:100%;min-width:0;height:auto;padding:0;margin:0;border:0;
+ background:transparent!important;box-shadow:none!important;transition:color .14s;pointer-events:none}
+#sw-comb .sc-chip .sp-bee{width:20px;height:17px;object-fit:contain;image-rendering:pixelated;flex:none}
+#sw-comb .sc-name{font-size:11.5px;line-height:16px;font-weight:550;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#sw-comb .sc-cell:is(:hover,:focus-visible,[aria-pressed=true]) .sc-chip{color:var(--sc-hover-fg)}
+#sw-comb .sc-cell[aria-pressed=true] .sc-name{text-decoration:underline;text-underline-offset:2px}
+#sw-comb .sc-cell:focus-visible .sc-chip{outline:1px solid currentColor;outline-offset:2px;border-radius:3px}
 #sw-comb .sc-lead .sc-name{font-weight:650}
-#sw-comb .sc-cell:active{transform:none}
-#sw-comb .sc-dense .sc-chip{padding:2px 5px;gap:4px}
-#sw-comb .sc-dense .sp-bee{width:21px;height:17px}
-#sw-comb .sc-dense .sc-name{font-size:12px}
-#sw-comb .sc-mini .sc-chip{flex-direction:column;height:40px;padding:2px 1px;gap:2px}
-#sw-comb .sc-mini .sc-name{max-width:100%;font-size:11px}
+#sw-comb .sc-dense .sc-chip .sp-bee{width:18px;height:16px}
+#sw-comb .sc-dense .sc-name{font-size:11px;line-height:15px}
+#sw-comb .sc-mini .sc-chip{flex-direction:column;gap:1px}
+#sw-comb .sc-mini .sc-name{max-width:100%;font-size:10.5px}
 #sw-comb .sc-mini .sc-label,#sw-comb .sc-mini .sc-count{font-size:10.5px}
 #sw-comb .sc-mini .sc-stack{max-width:44px}
 #sw-comb .sc-mini .sc-count{gap:2px}
@@ -112,9 +124,10 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
   const motion=window.matchMedia?.("(prefers-reduced-motion: reduce)");
   let root,stage,map,targets,layer,light,hint,box;
   let snapshot,view,base,geometry,shape="",last="",room="",focus="",seen=0,primed=false;
+  let overview=null,restoreTop=null;
   let yaw=0,pitch=.26,drag=null,ignoreClick=false,onscreen=true,chosen="",over="",pinned="";
   const nodes=new Map(),links=new Map(),pulses=[];
-  let raf=0;
+  let raf=0,flowFrames=0;
   const visible=()=>root?.isConnected&&active()&&!document.hidden&&onscreen;
   const setD=(n,d)=>{if(n.getAttribute("d")!==d)n.setAttribute("d",d)};
   const setText=(n,s)=>{if(n.textContent!==s)n.textContent=s};
@@ -197,10 +210,11 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     if(typeof IntersectionObserver==="function")new IntersectionObserver(entries=>{
       onscreen=!!entries[0].isIntersecting;
       if(!onscreen){clearLight();cancelDrag()}
+      requestFrame();
     }).observe(root);
     document.addEventListener("visibilitychange",visibility);
     window.addEventListener("resize",arrange);
-    motion?.addEventListener?.("change",clearLight);
+    motion?.addEventListener?.("change",()=>{clearLight();requestFrame()});
     visibility();
   }
   function visibility(){
@@ -211,9 +225,9 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     const fold=document.querySelector("#sw-team .tm-fold");
     if(fold)fold.disabled=on;
     if(!on||document.hidden){
-      cancelDrag();clearLight();over=pinned="";hint.hidden=true;box?.close();return;
+      cancelDrag();clearLight();over=pinned="";hint.hidden=true;box?.close();requestFrame();return;
     }
-    sync();arrange();emphasis();
+    sync();arrange();emphasis();requestFrame();
   }
   function hover(node,enter,leave){
     for(const type of ["pointerenter","focus"])node.addEventListener(type,()=>{if(!drag?.moved){enter();emphasis()}});
@@ -240,14 +254,17 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       node.classList.toggle("sc-lead",m.name==="coordinator");
     }
     const tip=[name.textContent,...scope.labels(m.name),window.SwarmProfile.activity(m,snapshot)].filter(Boolean).join(" · ");
-    node.title=tip;node.setAttribute("aria-label",tip+"，查看成员详情");
+    node.setAttribute("aria-label",tip+"，查看成员详情");
     return entry;
   }
   function groupButton(pack){
     const {id,name,compact,all:items}=pack;
     let entry=nodes.get(id);
     if(!entry){
-      const node=button("",()=>scope.choose(name),"sc-group");
+      const node=button("",()=>{
+        scope.choose(name);
+        document.querySelector("#sw-team .sw-back")?.focus({preventScroll:true});
+      },"sc-group");
       const label=el("span","sc-label",name);
       node.dataset.group=name;node.append(label);
       hover(node,()=>{over=id},()=>{if(over===id)over=""});
@@ -276,10 +293,34 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
   }
   function place(entry,p){
     const node=entry.node;
-    node.style.width=p.w+"px";node.style.height=p.h+"px";
-    node.style.left=(p.x-p.w/2).toFixed(2)+"px";node.style.top=(p.y-p.h/2).toFixed(2)+"px";
+    const w=p.hitW||p.w,h=p.hitH||p.h;
+    node.style.width=w+"px";node.style.height=h+"px";
+    node.style.left=(p.x-w/2).toFixed(2)+"px";node.style.top=(p.y-h/2).toFixed(2)+"px";
     node.style.transform="scale("+p.scale.toFixed(4)+")";
     node.style.opacity=String(Math.min(1,.958+p.z*.18));
+  }
+  // Measure only on a layout change. Routing sees the painted icon and
+  // text; the larger pointer target is kept separate from the optical edge.
+  function measureLabels(g){
+    const entries=view.faces.map(f=>nodes.get(f.id));
+    for(const {node} of entries)node.style.width=g.w+"px";
+    for(const pack of g.packs)if(pack.name)nodes.get(pack.id).node.style.width=g.w+"px";
+    const size=(item,limit,maxHeight)=>{
+      if(!item)return null;
+      const w=item.offsetWidth,h=item.offsetHeight;
+      if(!w||!h)return null;
+      return {w:Math.min(limit,Math.ceil(w)+1),h:Math.min(maxHeight,Math.ceil(h))};
+    };
+    g.ink=entries.map(entry=>{
+      if(!entry.name)return null;
+      const chip=entry.name.parentElement;
+      const name=entry.name;
+      const clipped=name.scrollWidth>name.clientWidth+1;
+      if(clipped)entry.node.title=name.textContent;else entry.node.removeAttribute("title");
+      return size(chip,g.w,g.h);
+    });
+    g.headings=g.packs.map(pack=>pack.name&&!pack.compact?
+      size(nodes.get(pack.id).node.querySelector(".sc-label"),g.w,20):null);
   }
   function position(){
     if(!base||!view||!active())return;
@@ -291,22 +332,26 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     }
     if(pinned)showHint(links.get(pinned));
     if(pulses.length)paintLight(now());
+    requestFrame();
   }
   function arrange(){
     if(!active()||!root||!view?.packs.length)return;
     const width=Math.max(140,Math.floor(root.clientWidth||320));
     const height=Math.round(clamp(Math.min((window.innerHeight||640)-181,Math.max(width*1.16,width*.77+72)),215,704));
-    const key=JSON.stringify([width,height,view.packs.map(p=>[p.id,p.rows.length,p.compact])]);
+    const key=JSON.stringify([width,height,view.packs.map(p=>[p.id,p.rows.length,p.compact]),
+      view.faces.map(f=>[f.id,f.title])]);
     if(shape===key)return;
     shape=key;
     const g=base=layout(view.packs,width,height);
-    stage.classList.toggle("sc-dense",g.w<92);
+    stage.classList.toggle("sc-dense",g.w<92||view.faces.length>=6);
     stage.classList.toggle("sc-mini",g.w<58);
     root.style.height=Math.min(height,g.height)+"px";
     stage.style.width=g.width+"px";stage.style.height=g.height+"px";
     stage.style.touchAction=g.height>height+2?"pan-y":"none";
+    measureLabels(g);
     map.setAttribute("viewBox","0 0 "+g.width+" "+g.height);
-    root.scrollTop=Math.max(0,(g.height-height)/2);
+    root.scrollTop=restoreTop??Math.max(0,(g.height-height)/2);
+    restoreTop=null;
     position();
   }
   function edgeTitle(e){
@@ -316,7 +361,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     if(!link?.track||box?.open||drag?.moved){hint.hidden=true;return}
     const e=link.events.at(-1),mid=at(link.track,.5);
     hint.replaceChildren(el("span","",edgeTitle(e)));
-    const detail=link.live?"任务进行中":link.events.length+" 次定向往来";
+    const detail=link.live?"任务进行中":link.events.length+" 次往来 · 最近流向";
     hint.append(el("small","",detail+" · 点击查看记录"));hint.hidden=false;
     hint.style.left=clamp(mid.x-hint.offsetWidth/2,3,geometry.width-hint.offsetWidth-3)+"px";
     hint.style.top=(mid.y>hint.offsetHeight+15?mid.y-hint.offsetHeight-12:mid.y+12)+"px";
@@ -375,6 +420,12 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     const {track,events,hit,line,head,live,marker}=link;
     const rec=events.at(-1),reverse=view.index.get(rec.from)!==link.a;
     setD(line,track.d);setD(hit,track.d);
+    if(link.opticalRoute!==track){
+      link.optics=filament(track,geometry);link.opticalRoute=track;
+    }
+    link.backward=reverse;
+    link.node.classList.toggle("sc-busy",!!live);
+    flowFrame(link,now(),true);
     setD(head,arrow(track,reverse));
     // Only a running job with an exact dispatch may light a receiver.
     // It stays at that receiver rather than faking further deliveries.
@@ -385,6 +436,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     }else{setD(marker,"");marker.classList.remove("sc-live")}
   }
   function reconcile(rows,working){
+    layer.classList.toggle("sc-busy-map",rows.size>5);
     for(const [k,v] of links)if(!rows.has(k)){
       v.node.remove();v.hit.remove();links.delete(k);
       if(pinned===k)pinned="";
@@ -395,13 +447,16 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       if(!link){
         const node=svg("g","sc-route"),line=svg("path","sc-line"),head=svg("path","sc-arrow"),marker=svg("path","");
         const hit=svg("path","sc-edge",{role:"button",tabindex:0});
-        node.append(line,head,marker);layer.append(node);targets.append(hit);
+        const filaments=svg("g","sc-current"),sheen=svg("path","sc-sheen");
+        const strokes=["a","b","c"].map(s=>svg("path","sc-silk-"+s));
+        filaments.append(...strokes,sheen);
+        node.append(line,filaments,head,marker);layer.append(node);targets.append(hit);
         hit.addEventListener("click",()=>showPair(k));
         hit.addEventListener("keydown",e=>{
           if(e.key==="Enter"||e.key===" "){e.preventDefault();showPair(k)}
         });
         hover(hit,()=>{pinned=k},()=>{if(!box&&pinned===k)pinned=""});
-        link={node,line,head,marker,hit,a,b,key:k};
+        link={node,line,head,marker,hit,a,b,key:k,strokes,sheen,seed:((a+1)*.371+(b+1)*.618034)%1,clock:0,stamp:null};
         links.set(k,link);
       }
       const {node,hit}=link;
@@ -417,11 +472,6 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
         paintRoute(link);
       }
     }
-  }
-  function clearLight(){
-    if(raf)window.cancelAnimationFrame(raf);
-    raf=0;pulses.length=0;
-    if(light?.childElementCount)light.replaceChildren();
   }
   function placePulse(f,t){
     const p=signal(f.link.track,t,f.reverse);
@@ -449,7 +499,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       const f={node,tip,strips,begin,duration:clamp(link.track.len*6+650,1050,1910),link,reverse:a!==link.a};
       node.setAttribute("opacity","0");pulses.push(f);
     }
-    if(pulses.length&&!raf&&window.requestAnimationFrame)raf=window.requestAnimationFrame(step);
+    requestFrame();
   }
   function paintLight(t){
     for(let i=pulses.length-1;i>=0;i--){
@@ -458,11 +508,52 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       else if(u>=0)placePulse(f,u);
     }
   }
+  // Idle links use a separate clock, never a synthetic post or replay.
+  // Direction follows the last actual sender. Integrating the phase avoids
+  // a jump when the next reply reverses a route.
+  function flowFrame(link,t,force=false){
+    if(!link.optics)return;
+    const dt=link.stamp==null?0:Math.max(0,t-link.stamp);
+    // After a tab switch the first frame establishes a fresh time origin.
+    // Never throttle an uninitialised clock: it would stay at zero forever.
+    if(!force&&link.stamp!=null&&dt<(links.size>12?43:links.size>5?27:13))return false;
+    link.stamp=t;
+    const live=!!link.live;
+    const pace=live?1.37:1+Math.min(.18,.035*Math.log2(link.events.length));
+    if(!motion?.matches&&!snapshot.archived&&visible()){
+      link.clock+=Math.min(180,dt)*.001*pace*(link.backward?-1:1);
+    }
+    const emphasis=link.node.classList.contains("sc-hot");
+    const strength=emphasis?1:Math.min(1,Math.sqrt(4/Math.max(1,links.size)));
+    const frame=current(link.optics,link.clock,false,link.seed,strength);
+    link.strokes.forEach((n,i)=>setD(n,frame.strands[i]));
+    const changed=link.sheen.getAttribute("d")!==frame.shine;
+    if(changed)link.sheen.setAttribute("d",frame.shine);
+    return changed;
+  }
+  function canFlow(){
+    return visible()&&!!geometry&&!motion?.matches&&!snapshot?.archived&&links.size>0;
+  }
+  function requestFrame(){
+    const running=canFlow()&&typeof window.requestAnimationFrame==="function";
+    const state=running?"flowing":motion?.matches?"reduced":snapshot?.archived?"archive":!links.size?"empty":"hidden";
+    if(root&&root.dataset.motion!==state)root.dataset.motion=state;
+    if(running&&!raf)raf=window.requestAnimationFrame(step);
+  }
+  function clearLight(){
+    if(raf)window.cancelAnimationFrame(raf);
+    raf=0;pulses.length=0;
+    for(const link of links.values())link.stamp=null;
+    if(light?.childElementCount)light.replaceChildren();
+  }
   function step(t){
     raf=0;
-    if(!visible()||motion?.matches){clearLight();return}
-    paintLight(t);
-    if(pulses.length)raf=window.requestAnimationFrame(step);
+    if(!canFlow()){clearLight();requestFrame();return}
+    let advanced=false;
+    for(const link of links.values())if(flowFrame(link,t))advanced=true;
+    if(advanced)flowFrames++;
+    if(pulses.length)paintLight(t);
+    requestFrame();
   }
   function sync(){
     const d=snapshot;
@@ -476,6 +567,14 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     const next=scene(members,groups,scope.name);
     const fingerprint=v=>JSON.stringify(v?.faces.map(f=>[f.id,f.group,f.items.map(m=>m.instance_id||m.name)]));
     const changed=!view||focus!==scope.name||fingerprint(view)!==fingerprint(next);
+    if(focus!==scope.name){
+      if(!focus&&scope.name)overview={yaw,pitch,top:root.scrollTop};
+      if(!scope.name&&overview){
+        yaw=overview.yaw;pitch=overview.pitch;restoreTop=overview.top;overview=null;
+      }else{yaw=0;pitch=.26;restoreTop=null}
+      root.dataset.rotation=String(Math.round(yaw*180/Math.PI));
+      root.dataset.tilt=String(Math.round(pitch*180/Math.PI));
+    }
     if(changed){
       cancelDrag();clearLight();box?.close();
       shape=chosen=over=pinned="";base=geometry=null;
@@ -502,12 +601,13 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     if(head>=(d.total||0))primed=true;
     seen=Math.max(seen,head,primed?0:d.total||0);
     if(d.archived)clearLight();
+    requestFrame();
   }
   function render(d){
     if(!d.room||d.empty||!d.members?.length)return;
     if(room!==d.room){
-      box?.close();cancelDrag();clearLight();room=d.room;chosen=over=pinned=last=shape=focus="";
-      view=null;seen=0;primed=false;yaw=0;pitch=.26;
+      box?.close();cancelDrag();clearLight();room=d.room;flowFrames=0;chosen=over=pinned=last=shape=focus="";
+      view=null;overview=restoreTop=null;seen=0;primed=false;yaw=0;pitch=.26;
     }
     snapshot=d;
     if(!root?.isConnected){
@@ -521,7 +621,10 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     sync();
   }
   document.addEventListener("swarm-scope-change",()=>{last="";sync()});
-  window.SwarmComb=Object.freeze({render,tab(on){
+  window.SwarmComb=Object.freeze({render,motion(){
+    if(!root||!active()||!onscreen||document.hidden)return undefined;
+    return {state:root.dataset.motion||"empty",links:links.size,frames:flowFrames};
+  },tab(on){
     document.body.classList.toggle("sc-basic-graph",on);visibility();
   }});
 })();

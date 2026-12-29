@@ -237,3 +237,69 @@ test("cached messages keep their original sender and recipient after a name is r
   assert.equal(second.posts.length,2);assert.equal(second.posts[1].sender,"alice#1");
   assert.equal(net.history(second,second.members.filter(m=>m.status!=="retired")).frames.length,0);
 });
+
+test("idle silver highlights move continuously on existing links with fixed, clipped endpoints",()=>{
+  const p=geometry(),net=network();
+  const selected=net.scene(roster.slice(0,3),[{name:"交互",members:["Alice"]},{name:"协作",members:["Ben"]}]);
+  for(const [width,height] of [[291,338],[437,405],[255,285]]){
+    const layout=p.layout(selected.packs,width,height);
+    for(const angle of [-1.9,0,.4,1.02,2.41]){
+      const graph=p.project(layout,angle);
+      const snapshot=JSON.stringify(graph.centers);
+      for(const [a,b] of [[0,1],[0,2],[1,2]]){
+        const edge=p.path(graph,a,b),wave=p.filament(edge,graph);
+        assert(wave.len>0&&wave.period>1);
+        assert.equal(wave.points[0].radius,0);assert.equal(wave.points.at(-1).radius,0);
+        for(const reverse of [false,true]){
+          const paints=Array.from({length:12},(_,k)=>p.current(wave,k/8,reverse,.4));
+          assert.equal(new Set(paints.map(f=>f.shine)).size,12);
+          for(const {strands,shine} of paints){
+            assert(!/Infinity|NaN/.test(shine));
+            assert.equal(strands.length,3);
+            for(const strand of strands){
+              const points=strand.slice(1).split("L").map(point=>point.split(" ").map(Number));
+              for(let j=0;j<points.length;j++){
+                const [x,y]=points[j],axis=wave.points[j];
+                assert(Math.hypot(x-axis.x,y-axis.y)<axis.radius+.02);
+                assert(x>=0&&x<=width&&y>=0&&y<=graph.height);
+              }
+            }
+          }
+        }
+      }
+      assert.equal(JSON.stringify(graph.centers),snapshot);
+    }
+  }
+});
+test("a one pixel resize does not reverse the arc between opposing department cards",()=>{
+  const p=geometry();
+  const packs=[{name:"",rows:[0]},{name:"甲",compact:true,rows:[1]},{name:"乙",compact:true,rows:[2]}];
+  for(const [w,h] of [[291,338],[437,405],[437,409]]){
+    for(let a=0;a<360;a+=5){
+      const middle=n=>p.at(p.path(p.project(p.layout(packs,w+n,h+n),a*Math.PI/180),1,2),.5);
+      assert(p.dist(middle(0),middle(1))<3,"arc changed sides at "+a);
+    }
+  }
+});
+
+test("short names keep the hit area without cutting the link at the old button boundary",()=>{
+  const p=geometry(),packs=Array.from({length:7},(_,i)=>({name:"",rows:[i]}));
+  const b=p.layout(packs,291,338);
+  const compact={...b,ink:packs.map((_,i)=>({w:i===0?55:49,h:17}))};
+  let shortest=Infinity,previous=Infinity,total=0,prior=0;
+  for(let angle=0;angle<360;angle+=3){
+    const theta=angle*Math.PI/180;
+    const g=p.project(compact,theta),old=p.project(b,theta);
+    for(const [i,o] of g.centers.entries()){
+      assert.equal(o.x,old.centers[i].x);assert.equal(o.y,old.centers[i].y);
+      assert(o.w<o.hitW&&o.h<o.hitH);
+      if(!i)continue;
+      const length=p.filament(p.path(g,0,i),g).len;
+      const before=p.filament(p.path(old,0,i),old).len;
+      shortest=Math.min(shortest,length);previous=Math.min(previous,before);
+      total+=length;prior+=before;
+    }
+  }
+  assert(shortest>previous*1.35);
+  assert(total>prior*1.05);
+});

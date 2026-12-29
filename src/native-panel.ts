@@ -14,7 +14,7 @@ import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engin
 import {memberLabel,matchesMember} from "./shared/worker-name.js";
 import {onRoster,workerCount,workerPolicy} from "./shared/worker-count.js";
 const teamBoardInput=z.strictObject({view:z.literal("network").optional()});
-const uri="ui://swarm-zh/v0.2.0-beta.9/board.html",mimeType="text/html;profile=mcp-app";
+const uri="ui://swarm-zh/v0.2.0-beta.10/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
@@ -22,7 +22,10 @@ const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/output
 const room=z.string().regex(/^[0-9a-f-]{36}$/);
 const open=z.strictObject({project:z.string().min(1),title:z.string().min(1).max(240).optional(),room:room.optional(),model:z.string().min(1).max(128).optional(),coordinator_effort:z.enum(effortLevels).optional().describe("当前主会话实际档位；未确认时省略。新建同模型成员默认继承。"),
   team_mode:z.literal(true).optional().describe("兼容旧版调用。打开蜂群就会持续协作，无需另开模式。")});
-const state=z.strictObject({room,after:z.number().int().nonnegative().default(0),mode:z.enum(["inline","fullscreen"]).optional()});
+// Existing heartbeat only. No member names, contents or per-frame messages.
+const graphMotion=z.strictObject({state:z.enum(["flowing","reduced","hidden","archive","empty"]),
+  links:z.number().int().nonnegative(),frames:z.number().int().nonnegative()});
+const state=z.strictObject({room,graph_motion:graphMotion.optional(),after:z.number().int().nonnegative().default(0),mode:z.enum(["inline","fullscreen"]).optional()});
 const result=(d:unknown,ui=false)=>({structuredContent:d,content:[{type:"text",text:JSON.stringify(d)}],...(ui?{_meta:meta}:{})});
 const schema=(v:z.ZodType)=>z.toJSONSchema(v,{io:"input"});
 const direct=z.strictObject({room,instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional(),name:address,text:z.string().trim().min(1).max(8000)});
@@ -78,7 +81,7 @@ export class NativePanel{
  active="";
  project="";
  private lastRoom='';
- private viewed=new Map<string,{mode:string,time:number}>();
+ private viewed=new Map<string,{mode:string,time:number,motion?:z.infer<typeof graphMotion>}>();
  private allowed=new Map<string,string>();
  constructor(private store:SwarmStore,private lifecycle:LifecycleManager,private bridge:string,private thread:string|null){}
  bindHost(raw:unknown) {
@@ -277,7 +280,7 @@ export class NativePanel{
    if(name==="view_state"){
      const a=state.parse(raw),data=this.snapshot(a.room,a.after);
      if(a.mode){
-       this.viewed.set(a.room,{mode:a.mode,time:Date.now()});
+       this.viewed.set(a.room,{mode:a.mode,time:Date.now(),motion:a.graph_motion});
      }
      return result(data);
    }
@@ -299,7 +302,7 @@ export class NativePanel{
    if(name==="panel_status"){
      const v=this.viewed.get(this.lastRoom);
      const active=!!this.active&&this.lastRoom===this.active&&this.store.getSwarm(this.active)?.status==="ACTIVE";
-     return result({...workerPolicy,room:this.lastRoom,active,team_mode:active&&!!this.store.teamState(this.active),mode:v?.mode??"no-handshake",last_sync_ms:v?.time??null,ready:!!v&&Date.now()-v.time<30000});
+     return result({...workerPolicy,room:this.lastRoom,active,team_mode:active&&!!this.store.teamState(this.active),mode:v?.mode??"no-handshake",last_sync_ms:v?.time??null,graph_motion:v?.motion,ready:!!v&&Date.now()-v.time<30000});
    }
    return null;
  }

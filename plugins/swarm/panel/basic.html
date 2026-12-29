@@ -76,7 +76,7 @@ function teamView(d){
 async function poll(){
  if(!room||closed||loading||document.hidden)return;loading=true;
  try{
- let d=data(await rpc('tools/call',{name:'view_state',arguments:{room,after:last,mode:full?"fullscreen":"inline"}}));
+ let d=data(await rpc('tools/call',{name:'view_state',arguments:{room,after:last,graph_motion:window.SwarmComb.motion(),mode:full?"fullscreen":"inline"}}));
  if(d.room!==room||d.team&&d.team.revision<rosterRevision)return;archived=!!d.archived;$('send').hidden=archived;if(d.title&&$('title').textContent!==d.title)$('title').textContent=d.title;
  let stamp=JSON.stringify(d.members);if(stamp!==rev||d.posts.length){
  if(stamp!==rev&&posts.length)posts=window.SwarmIdentity.project({members:d.members,posts}).posts;
@@ -102,7 +102,12 @@ function options(el,all){
 const avatar=n=>!archived&&/#\d+$/.test(n)&&!members.some(m=>m.name===n)?'<span class="dim" aria-label="已退出">退</span>':'<button class="avatar" data-person="'+esc(n)+'" style="color:'+color(n)+'"><img width="26" height="21" alt="'+esc(n)+'" src="'+esc(window.SwarmIdentity.beeSrc(n))+'"></button>';
 const link=n=>'<button class="link" data-person="'+esc(n)+'">'+esc(n)+'</button>';
 const stamp=p=>new Date(p.ts).toLocaleTimeString('zh-CN',{hour12:false});
-document.addEventListener("swarm-scope-change",()=>draw());
+document.addEventListener("swarm-scope-change",()=>{
+ if(window.SwarmScope.name&&$('member').value&&!window.SwarmScope.allows($('member').value)){
+   $('member').value='';$('dir').selectedIndex=0;
+ }
+ draw();
+});
 function draw(){
  options($('member'),true);options($('dest'),false);
  if(!recipient&&!recipientLost)bindRecipient();
