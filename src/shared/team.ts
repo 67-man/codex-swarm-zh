@@ -20,6 +20,7 @@ export interface TeamJob {
   predecessors?: Array<{id:number;owner:string;reply?:number}>;
   after: number[];
   sources?: number[];
+  removed_dependencies?:number[];
   state: "queued" | "running" | "review" | "done" | "cancelled";
   seq?: number;
   reply?: number;

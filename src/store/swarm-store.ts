@@ -1026,8 +1026,13 @@ export class SwarmStore {
     archiveRef?: string | null;
     nowMs?: number;
   }): MemberRecord {
-    const now = params.nowMs ?? Date.now();
-    return this.tx(() => {
+    return this.tx(()=>this.retireRow(params));
+  }
+
+  // Keep the member's thread, workspace and board posts. Called inside the
+  // same transaction as the roster revision and dependency changes.
+  private retireRow(params:{swarmId:string;instanceId:string;archiveRef?:string|null;nowMs?:number}):MemberRecord{
+      const now = params.nowMs ?? Date.now();
       const prev = this.requireMember(params.swarmId, params.instanceId);
       this.db.prepare(
         `UPDATE members SET phase='KILLED', is_current_alias=0, run_state='killed', active_turn_id=NULL,
@@ -1036,6 +1041,17 @@ export class SwarmStore {
       ).run(params.archiveRef ?? prev.archiveRef, now, this.requireSwarm(params.swarmId).headSeq, params.swarmId, params.instanceId);
       this.db.prepare("UPDATE swarms SET updated_at_ms=? WHERE swarm_id=?").run(now, params.swarmId);
       return this.getMemberByInstanceId(params.swarmId, params.instanceId)!;
+  }
+
+  public retireTeamWorker(room:string,bridge:string,revision:number,instance:string,
+    update:(team:TeamState)=>void):TeamState{
+    return this.changeTeam(room,bridge,revision,t=>{
+      const m=this.requireMember(room,instance);
+      if(m.role!=="worker"||m.phase!=="RUNNING"||!m.isCurrentAlias)
+        throw Error("TEAM_MEMBER: 成员已离队或不在当前团队。");
+      if(m.activeTurnId||m.runState==="working")throw Error("TEAM_BUSY: 成员还在执行，未移出团队。");
+      update(t);
+      this.retireRow({swarmId:room,instanceId:instance});
     });
   }
 

@@ -264,6 +264,25 @@ def translate(src,file):
             value=m[3]
             return expr+"{ const next="+value+"; if("+target+" !== next) "+target+"=next; }"
         src=re.sub(r"(?m)^([ \t]*)(\$\('(?:swarm-title|tab-count-feed|tab-count-members)'\)\.(?:textContent|title)|live\.title)\s*=\s*([^\n;]+);\s*$",idempotent,src)
-        # The native graph is dormant while our planar surface is mounted.
+        # Apply the same membership predicate before native pagination. Do not
+        # mutate the real feed or remove members from the navigation model.
+        src=src.replace("function filtersActive() {","function filtersActive() {\n    if(window.SwarmScope.name)return true;")
+        src=src.replace("if (ch && chanOf(m) !== ch) return false;", "if (!window.SwarmScope.matches(m.agent,m.all?['all']:m.mentions)) return false;\n      if (ch && chanOf(m) !== ch) return false;")
+        src=src.replace("const filterKey = ","const filterKey = JSON.stringify([window.SwarmScope.name,window.SwarmScope.name&&state.snap.members.filter(m=>window.SwarmScope.allows(m.name)).map(m=>m.name)])+")
+        src=src.replace("s.head ? String(s.head) : ''","window.SwarmScope.name ? String(s.messages.filter(m=>window.SwarmScope.matches(m.agent,m.all?['all']:m.mentions)).length) : s.head ? String(s.head) : ''")
+        src=src.replace("visibleTeam.length ? String(visibleTeam.length) : ''","window.SwarmScope.name ? String(visibleTeam.filter(m=>window.SwarmScope.allows(m.name)).length) : visibleTeam.length ? String(visibleTeam.length) : ''")
+        src=src.replace("function renderMembers() {", """document.addEventListener('swarm-scope-change',()=>{
+    if(!state.snap)return;
+    renderMeta();renderFeed(new Set(),{forceFull:true});
+    if(state.tab==='members')renderMembers();
+  });
+  function renderMembers() {""")
+        src=src.replace("window.SwarmHive.update(state.snap, $('members'),", """const scope=window.SwarmScope;
+    const filtered=scope.name?state.snap.members.filter(m=>scope.allows(m.name)):null;
+    const view=filtered?{...state.snap,members:filtered,
+      etag:JSON.stringify([state.snap.etag,scope.name,filtered.map(m=>m.name)])}:state.snap;
+    $('members').classList.toggle('sw-filtered',!!filtered);
+    window.SwarmHive.update(view, $('members'),""")
+        # The shared orbit renderer owns the graph in this host.
         src=src.replace("function renderGraph() {","function renderGraph() {\n    if (document.getElementById('sw-comb')) return;")
     return src

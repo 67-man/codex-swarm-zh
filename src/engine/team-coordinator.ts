@@ -20,11 +20,13 @@ const assignment = z.strictObject({
   after:z.array(z.number().int().positive()).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
 });
 export const teamInput = z.strictObject({
-  action:z.enum(["status","enable","organize","assign","pause","resume","resolve","close"]),
+  action:z.enum(["status","enable","organize","assign","pause","resume","resolve","remove","close"]),
+  member:address.optional().describe("remove 只按在队成员的精确名字移出一人，不重建团队。"),
+  instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional().describe("remove 可使用 status 中的在队成员实例标识。"),
   room:z.string().uuid().optional(), revision:z.number().int().positive().optional(),
   team_name:teamName.optional().describe("仅在用户要求改名时填写，中英文均可。默认生成随机英文队名。"),
   group_label:groupLabel.optional().describe("按任务自选分类称呼，如制作环节、交付模块、研究方向。没有必要就留空。"),
-  groups:z.array(group).max(16).optional().describe("完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
+  groups:z.array(group).max(16).optional().describe("大型任务初次分工时按实际协作关系整理。完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
   positions:z.record(name,shortText).optional().describe("每位成员在项目中的简短职位，只在详情展示。"),
   current_work:z.record(name,shortText).optional().describe("更新本轮工作短句，包括 coordinator。仅更新显示，不会派发任务。"),
   roles:z.record(name,z.string().trim().min(1).max(320)).optional().describe("按成员标识更新长期职责，包括 coordinator。"),
@@ -55,6 +57,7 @@ function finishJob(team: TeamState, job: TeamJob, done: boolean) {
 
 export class TeamCoordinator {
   private readonly owners = new Map<string,string>();
+  private readonly removing = new Map<string,{finished?:[MemberRecord,boolean,boolean]}>();
   constructor(private store: SwarmStore, private wakes: WakeupScheduler,
     private activate?: (room:string)=>void) {}
 
@@ -174,6 +177,51 @@ export class TeamCoordinator {
     return this.store.listMembers(id,{includeKilled:false}).filter(m=>m.role==="worker"&&m.isCurrentAlias);
   }
 
+  removalTarget(room:string,input:TeamInput){
+    this.bridge(room);
+    const t=this.store.teamState(room);
+    if(!t||t.closedAt||input.room!==room||this.store.getSwarm(room)?.status!=="ACTIVE")
+      throw Error("TEAM_SCOPE: 请在原对话的活动团队操作。");
+    if(input.revision!==t.revision)throw Error("TEAM_CHANGED: 分工有变化，请先核对成员。");
+    if(input.action!=="remove"||!(input.member||input.instance_id)||
+       Object.keys(input).some(k=>!["action","room","revision","member","instance_id"].includes(k)))
+      throw Error("TEAM_MEMBER: 每次只指定一名工作成员。");
+    const targets=this.workers(room).filter(m=>(!input.instance_id||m.instanceId===input.instance_id)&&
+      (!input.member||matchesMember(m,input.member)));
+    if(targets.length!==1)throw Error("TEAM_MEMBER: 未找到指定的在队工作成员，不能移除指挥官或整组。");
+    return targets[0];
+  }
+  // Defer parking while the selected turn is being interrupted. If the
+  // request fails, restore normal handling of the actual completion.
+  holdRemoval(m:MemberRecord){
+    const key=m.swarmId+":"+m.instanceId;
+    const hold:{finished?:[MemberRecord,boolean,boolean]}={};
+    this.removing.set(key,hold);
+    return (committed:boolean)=>{
+      this.removing.delete(key);
+      if(!committed&&hold.finished)this.onPark(...hold.finished);
+    };
+  }
+  commitRemoval(room:string,input:TeamInput,id:string){
+    if(this.removalTarget(room,input).instanceId!==id||!this.removing.has(room+":"+id))throw Error("TEAM_CHANGED");
+    return this.store.retireTeamWorker(room,this.bridge(room),input.revision!,id,t=>{
+      t.groups=t.groups.map(g=>({...g,members:g.members.filter(n=>n!==id)})).filter(g=>g.members.length);
+      delete t.names[id];delete t.roles[id];delete t.positions?.[id];delete t.work?.[id];
+      const cancelled=new Set<number>();
+      for(const j of t.jobs)if(j.owner===id&&!terminal(j)){j.state="cancelled";cancelled.add(j.id)}
+      // Do not cancel another person's job or pretend an absent prerequisite
+      // was delivered. The coordinator may retry or cancel it after review.
+      for(const j of t.jobs){
+        if(terminal(j))continue;
+        const missing=j.after.filter(n=>cancelled.has(n));
+        if(!missing.length)continue;
+        j.state="review";j.removed_dependencies=[...(j.removed_dependencies??[]),...missing];
+        j.after=j.after.filter(n=>!cancelled.has(n));
+        j.predecessors=j.predecessors?.filter(p=>!cancelled.has(p.id));
+      }
+    });
+  }
+
   // The task and the sequenced delivery are committed in one SQLite transaction.
   // Only the intended worker receives a wakeup, even if the task quotes @all.
   change(room:string, input:TeamInput) {
@@ -251,7 +299,7 @@ export class TeamCoordinator {
               clearInterruption(m.instanceId);
               m.lastErrorCode=null;
             }
-            j.state="queued";delete j.initial;delete j.checkOnDelivery;delete j.seq;delete j.reply;
+            j.state="queued";delete j.removed_dependencies;delete j.initial;delete j.checkOnDelivery;delete j.seq;delete j.reply;
           } else {
             if(input.outcome==="accept"&&(j.state!=="review" || m?.lastErrorCode || !j.reply))
               throw Error("只能验收已有回帖且无错误的待核对任务。");
@@ -290,7 +338,7 @@ export class TeamCoordinator {
   private dispatch(t:TeamState,workers:MemberRecord[],room:string,
     append: Parameters<Parameters<SwarmStore["changeTeam"]>[3]>[1],launch:string[],parking?:string) {
     for (const m of workers) {
-      if (m.runState==="working"||m.activeTurnId||m.lastErrorCode||!m.threadId ||launch.includes(m.instanceId)||
+      if (this.removing.has(room+":"+m.instanceId)||m.runState==="working"||m.activeTurnId||m.lastErrorCode||!m.threadId ||launch.includes(m.instanceId)||
           (m.instanceId!==parking && this.wakes.hasPendingWork(room,m.instanceId))) continue;
       const job=t.jobs.find(j=>j.owner===m.instanceId&&!terminal(j));
       if(!job || job.state!=="queued" || job.after.length) continue;
@@ -309,6 +357,8 @@ export class TeamCoordinator {
 
   onPark(m:MemberRecord, ok:boolean, otherMentions:boolean) {
     const room=m.swarmId;
+    const hold=this.removing.get(room+":"+m.instanceId);
+    if(hold){hold.finished=[m,ok,otherMentions];return}
     const bridge=this.owners.get(room);
     if(!bridge || !this.store.ownsTeam(room,bridge))return;
     const prev=this.store.teamState(room);

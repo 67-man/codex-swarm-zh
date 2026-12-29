@@ -48,56 +48,61 @@ function geometry(){
   runInNewContext(load("plane.js"),{window});
   return window.SwarmPlane;
 }
-test("fixed circular seating fits every member, including teams of eight",()=>{
+test("upright orbit keeps the lead in the middle and avoids collisions throughout rotation",()=>{
   const plane=geometry();
   for(const count of [1,2,3,4,5,6,7,8,9,10,11,12,13,17,33,66,101]){
     for(const width of [192,213,237,267,283,291,319,375,460,565,704,1600]){
-      for(const height of [215,292,350,522,710]){
-        const g=plane.layout(count,width,height);
-        assert.equal(g.centers.length,count);assert.equal(g.width,width);
-        assert.equal(g.centers[0].x,width/2);assert.equal(g.centers[0].y,g.height/2);
-        for(const [i,p] of g.centers.entries()){
-          assert(p.x>=g.w/2&&p.x<=g.width-g.w/2&&p.y>=g.h/2&&p.y<=g.height-g.h/2);
-          for(const q of g.centers.slice(0,i)){
-            assert(Math.abs(p.x-q.x)>=g.w||Math.abs(p.y-q.y)>=g.h,"overlap "+[count,width,height]);
+      for(const height of [215,350,710]){
+        const packs=Array.from({length:count},(_,i)=>({name:"",rows:[i]}));
+        const box=plane.layout(packs,width,height);
+        for(let a=0;a<12;a++){
+          const g=plane.project(box,a*Math.PI/6,a%2?.53:-.53);
+          assert.equal(g.centers.length,count);assert.equal(g.width,width);
+          assert.equal(g.centers[0].x,width/2);assert.equal(g.centers[0].y,g.height/2);
+          for(const [i,p] of g.centers.entries()){
+            assert(p.x>=g.w/2&&p.x<=g.width-g.w/2&&p.y>=g.h/2&&p.y<=g.height-g.h/2);
+            for(const q of g.centers.slice(0,i)){
+              assert(Math.abs(p.x-q.x)>=g.w||Math.abs(p.y-q.y)>=g.h,"overlap "+[count,width,height]);
+            }
           }
         }
-        if(count<12){
-          const ds=plane.veil(g,1.6).join("");
-          assert(!/NaN|Infinity/.test(ds));
-          if(count>1)assert(ds.length>30);
+      }
+    }
+  }
+});
+test("both ends of the real route, hit area and light stay together after a turn",()=>{
+  const p=geometry(),packs=[{name:"",rows:[0]},{name:"A",rows:[1,2]},{name:"B",rows:[3,4]}];
+  for(const width of [291,437]){
+    const b=p.layout(packs,width,338);
+    assert.equal(b.height,338,"ordinary grouped layout needs no vertical scroll");
+    for(let alpha=0;alpha<360;alpha+=9){
+      const g=p.project(b,alpha*Math.PI/180);
+      for(let i=0;i<5;i++)for(let j=i+1;j<5;j++){
+        const e=p.path(g,i,j);
+        assert(e.len>=15);
+        for(let k=0;k<=30;k++){
+          const a=p.at(e,k/30);
+          assert(a.x>=0&&a.x<=g.width&&a.y>=0&&a.y<=g.height);
+          assert(!g.obstacles.some(m=>Math.abs(m.x-a.x)<m.w*m.scale/2-.1&&Math.abs(m.y-a.y)<m.h*m.scale/2-.1));
+        }
+        for(const reverse of [true,false]){
+          const arrow=p.arrow(e,reverse);
+          assert(!/NaN|Infinity/.test(arrow));assert(arrow.length>8);
+          assert(p.dist(p.signal(e,0,reverse).p,reverse?e.q:e.p)<1e-5);
+          assert(p.dist(p.signal(e,.99999,reverse).p,reverse?e.p:e.q)<1e-4);
+          assert.equal(p.signal(e,1,reverse),null);
         }
       }
     }
   }
 });
-test("only the optical layer moves, all fibres converge at real endpoints",()=>{
-  const p=geometry(),g=p.layout(4,287,337),saved=JSON.stringify(g);
-  for(let i=0;i<4;i++)for(let j=i+1;j<4;j++){
-    const e=p.path(g,i,j);
-    assert.notEqual(p.weave(e,1,true).bands.join(""),p.weave(e,2,true).bands.join(""));
-    for(const t of [0,1.6,3.7,100]){
-      for(const lane of [-1,0,1]){
-        assert(p.dist(p.strand(e,t,0,lane,1),e.p)<1e-6);
-        assert(p.dist(p.strand(e,t,1,lane,1),e.q)<1e-6);
-      }
-      for(const reverse of [true,false]){
-        for(const ray of p.signal(e,t,.51,reverse))for(const pt of ray.points)assert(Number.isFinite(pt.x+pt.y));
-      }
-      assert.equal(p.signal(e,t,1.01,false).length,0);
-    }
-  }
-  assert.equal(JSON.stringify(g),saved);
-  assert.notEqual(p.veil(g,2).join(""),p.veil(g,3).join(""));
-});
-test("graph has no transport, movable camera or raster background",()=>{
+test("graph has no transport, automatic spin, fake web or raster background",()=>{
   for(const file of ["comb.js","plane.js"]){
-    assert(!/drawImage|createElement\("canvas"|fetch\(|data:image|\.png|\.sc-scrub|\.sc-controls|\.sc-transport|\.sc-spin|\.sc-legend|\.sc-signalbars|\.sc-time|\.sc-work\{/.test(load(file)));
+    assert(!/drawImage|createElement\("canvas"|fetch\(|data:image|\.png|\.sc-scrub|\.sc-controls|\.sc-transport|\.sc-spin|\.sc-legend|\.sc-signalbars|\.sc-time|\.sc-work\{|sc-web|sc-field|sc-fibre|veil\(|weave\(/.test(load(file)));
   }
   assert(!/id="controls"|id="replay"|function graph\(/.test(load("basic.html")));
   assert(load("comb.js").includes("bee(m.name)"));
 });
-
 function network(){
   const window={};
   runInNewContext(load("network.js"),{window});
@@ -152,13 +157,13 @@ test("waits carry no payload and dependencies are traced through the original di
   for(const state of [d,{posts:d.posts}]) {
     const verified=net.history(state,roster);
     assert.equal(verified.pending.length,0);
-    assert.equal(verified.frames.length,4);
+    assert.equal(verified.frames.length,3);
     const trail=verified.frames.at(-1);
-    assert.equal(trail.source,2);assert.equal(trail.seq,3);assert.equal(trail.kind,"pass");
-    assert.equal(trail.from,"Alice");assert.equal(trail.to,"Ben");assert.equal(trail.body,"校对完成");
+    assert.equal(trail.sources[0],2);assert.equal(trail.seq,3);assert.equal(trail.kind,"assign");
+    assert.equal(trail.from,"coordinator");assert.equal(trail.to,"Ben");assert.equal(trail.body,d.posts[2].body);
   }
   const fake=post(4,"小雨",["Alice"],"contract","@Alice [团队任务 T8] copy"+footer);
-  assert.equal(net.history({posts:[...d.posts,fake]},roster).frames.length,5);
+  assert.equal(net.history({posts:[...d.posts,fake]},roster).frames.length,4);
   assert.equal(net.history({posts:d.posts.slice(2)},roster).frames.length,1);
 });
 test("both directions share a fixed route and preserve original post order",()=>{
@@ -169,9 +174,66 @@ test("both directions share a fixed route and preserve original post order",()=>
   const posts=[post(1,"Alice",["Ben"],"review"),post(2,"Alice",["Ben"],"done"),post(3,"Ben",["Alice"],"question")];
   const {frames}=net.history({posts},members);
   const idx=new Map(members.map((m,i)=>[m.name,i]));
-  const tracks=geometry().group(frames,[],idx);
+  const tracks=net.traffic(frames,idx);
   assert.equal(tracks.size,1);
   const events=[...tracks.values()][0].events;
   assert.equal(events.length,3);assert.equal(events[0].seq,1);
   assert.equal(events[2].from,"Ben");assert.equal(events[2].to,"Alice");
+});
+
+test("real targets, no broadcast fan-out and no synthetic links on a dependency",()=>{
+  const net=network();
+  const posts=[{...post(1,"Alice",["coordinator","Ben","小雨"],"decision"),broadcast:true,direct:[]},
+    {...post(2,"Alice",["Ben","coordinator","小雨"],"question"),direct:["Ben","Ben"]},
+    {...post(3,"coordinator",["Alice","Ben"],"message"),direct:[]},
+    post(4,"Ben",[],"message","@Alice @all")];
+  const groups=[{name:"部门一",members:["Alice","Ben"]},{name:"部门二",members:["小雨"]}];
+  const view=net.scene(roster,groups),d={posts,team:{handoffs:[{state:"waiting",from:"Ben",to:"小雨"}]}};
+  const h=net.history(d,roster);
+  assert.equal(h.frames.length,1);assert.equal(h.pending.length,1);
+  assert.equal(h.frames[0].seq,2);
+  assert.equal(net.traffic(h.frames,view.index).size,1);
+  assert.equal(net.traffic([],view.index).size,0);
+});
+test("overview routes every post once, drill-down includes shared people in every group",()=>{
+  const net=network(),people=["coordinator","A","B","小雨","X","Y","Z"].map(name=>({name}));
+  const groups=[{name:"前端",members:["A","B","小雨"]},{name:"后台",members:["小雨","X","Y","Z"]},
+    {name:"联调",members:["A","小雨"]}];
+  const view=net.scene(people,groups);
+  assert.deepEqual(Array.from(view.packs,p=>p.all.length),[1,3,4,2]);
+  const posts=[post(1,"A",["X"],"question"),post(2,"X",["小雨"],"review"),post(3,"小雨",["A"],"done")];
+  const h=net.history({posts},people);
+  const traffic=net.traffic(h.frames,view.index);
+  assert.equal(traffic.size,1);assert.equal([...traffic.values()][0].events.length,2);
+  const focus=net.scene(people,groups,"联调");
+  assert.deepEqual([...focus.index.keys()],["coordinator","A","小雨"]);
+  const internal=net.traffic(h.frames,focus.index);
+  assert.equal(internal.size,1);assert.equal([...internal.values()][0].events[0].seq,3);
+});
+test("group filter is shared, scoped to a room, and handles broadcasts, edits and removal",()=>{
+  const window={},document={dispatchEvent(){}};
+  runInNewContext(load("scope.js"),{window,document,Event});
+  const s=window.SwarmScope;
+  const d={room:"first",team:{roster,groups:[{name:"甲",members:["Alice","小雨"]},{name:"乙",members:["Ben","小雨"]}]}};
+  s.sync(d);s.choose("乙");
+  assert(s.allows("Ben")&&!s.allows("Alice"));
+  assert.equal(s.labels("小雨").length,2);
+  assert(s.matches("coordinator",["all"]));assert(s.matches("Alice",["小雨"]));
+  assert(!s.matches("Alice",["coordinator"]));
+  s.sync({...d,room:"second"});assert.equal(s.name,"");
+  s.choose("乙");d.team.groups.pop();s.sync(d);
+  assert.equal(s.name,"");assert(s.allows("Alice"));
+});
+
+test("cached messages keep their original sender and recipient after a name is reused",()=>{
+  const {SwarmIdentity}=loadIdentity(),net=network();
+  const first=[{instance_id:"coordinator#1",name:"coordinator"},{instance_id:"alice#1",name:"alice",handle:"小雨"}];
+  const state=SwarmIdentity.project({members:first,posts:[
+    {seq:1,sender_id:"coordinator#1",target_ids:["alice#1"],direct_ids:["alice#1"],kind:"brief"},
+    {seq:2,sender_id:"alice#1",target_ids:["coordinator#1"],direct_ids:["coordinator#1"],kind:"done"}]});
+  assert.equal(net.history(state,state.members).frames.length,2);
+  const second=SwarmIdentity.project({members:[first[0],{name:"alice#1",instance_id:"alice#1",status:"retired"},
+    {name:"alice",instance_id:"alice#2",handle:"小雨"}],posts:state.posts});
+  assert.equal(second.posts.length,2);assert.equal(second.posts[1].sender,"alice#1");
+  assert.equal(net.history(second,second.members.filter(m=>m.status!=="retired")).frames.length,0);
 });

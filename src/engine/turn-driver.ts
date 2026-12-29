@@ -131,7 +131,7 @@ export class TurnDriver {
     return this.retryTimers.has(key) || this.notificationQueues.has(key);
   }
 
-  private cancelRetryTimer(swarmId: string, instanceId: string): void {
+  public cancelRetryTimer(swarmId: string, instanceId: string): void {
     const key = `${swarmId}:${instanceId}`;
     const existing = this.retryTimers.get(key);
     if (existing) {

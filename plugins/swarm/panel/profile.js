@@ -9,6 +9,14 @@
  border:1px solid var(--sp-line);background:var(--sw-card,var(--bg,Canvas));color:var(--sp-fg);border-radius:17px;
  box-shadow:0 14px 65px #0003;max-height:calc(100dvh - 16px);line-height:1.45;font-size:13px;overflow:hidden}
 .sp-sheet *{box-sizing:border-box}
+.sp-sheet [hidden]{display:none!important}
+.sp-sheet .sp-head .sp-remove{background:none;border:none;color:var(--sw-error,var(--warn,#bb4747));padding:4px 6px;font-size:12px}
+.sp-sheet .sp-confirm{padding:16px;display:grid;gap:12px;white-space:normal;overflow:auto;overflow-wrap:anywhere}
+.sp-sheet .sp-confirm p{margin:0;line-height:1.65}
+.sp-sheet .sp-confirm .sp-line{justify-content:flex-end}
+.sp-sheet .sp-confirm .sp-retire{color:white;background:#b23c35;border-color:transparent}
+.sp-sheet .sp-confirm .sp-retire:hover{background:#972e29}
+.sp-sheet .sp-confirm button:disabled{opacity:.5;cursor:default}
 .sp-sheet::backdrop{background:rgba(23,26,29,.27);backdrop-filter:blur(3px)}
 .sp-sheet .sp-form{padding:0;border:0;display:flex;flex-direction:column;align-items:stretch;margin:0;gap:0;max-height:calc(100dvh - 19px)}
 .sp-sheet .sp-main{overflow:auto;min-height:0;display:flex;flex-direction:column;align-items:stretch;gap:11px;padding:14px 16px;scrollbar-width:thin}
@@ -108,6 +116,7 @@
       return hint?(cell?hint:(last?"完成 · ":"待命 · ")+hint):"待命";
     }
     if(state==="blocked")return summary?(cell?summary:"受阻 · "+summary):"遇到阻碍";
+    if(state==="review"&&d.team?.tasks?.some(j=>j.owner===m.name&&j.removed_dependencies?.length))return "待核对 · 前序成员已移出";
     if(state==="review")return summary?(cell?summary:"待核 · "+summary):"等待复核";
     if(state==="queued"){
       const item=d.team?.tasks?.find(j=>j.id===m.job_id)??d.team?.tasks?.find(j=>j.owner===m.name&&j.state==="queued");
@@ -150,7 +159,7 @@
         const save=el("button","sp-save","保存");save.type="submit";foot.append(save);
         form.addEventListener("submit",async e=>{
           e.preventDefault();
-          if(save.disabled)return;
+          if(save.disabled||foot.hidden)return;
           save.disabled=true;notice("正在保存…");
           let saved=false;
           try{
@@ -173,13 +182,18 @@
     }
     return {box,main,foot,field,show,notice};
   }
+  function editGroups(){
+    const d=current;
+    if(!d?.team?.enabled||d.archived||!d.profile_editor)return;
+    return window.SwarmGroups.edit({d,api,sheet,people,el,button,bee});
+  }
   function editTeam(){
     const d=current,t=d?.team;
     if(!t||!d.profile_editor||d.archived||!t.enabled)return;
     const ui=sheet("团队资料");if(!ui)return;
     const name=ui.field("团队名称",t.team_name||"",36,"输入中文或英文队名");
     const label=ui.field("分类称呼",t.group_label||"",16,"由主 Agent 按任务决定");
-    ui.main.append(el("p","sp-hint","分类称呼可以用「制作环节」「负责模块」等。成员归属在各自的蜜蜂详情里修改。"));
+    ui.main.append(el("p","sp-hint","分类称呼可以用「制作环节」「负责模块」等。点队名旁的「分组」可批量调整成员。"));
     ui.show(async()=>{
       const patch={room:d.room,revision:t.revision};
       if(!name.value.trim())throw Error("请填写团队名称。");
@@ -232,12 +246,47 @@
     head.append(load);
     return ()=>selections?.();
   }
+  function removal(ui,d,m){
+    const {box,main,foot}=ui,head=box.querySelector(".sp-head");
+    const remove=button("移出团队",()=>{
+      const save=foot.querySelector(".sp-save");
+      if(save?.disabled)return;
+      const pane=el("div","sp-confirm"),actions=el("div","sp-line");
+      const message=el("p","",("将移出 "+m.name+"，停止这名成员的任务。其他成员、房间记录和已有文件都会保留。"));
+      const feedback=el("p","sp-hint");feedback.setAttribute("role","alert");
+      const back=button("取消",()=>{
+        pane.remove();main.hidden=foot.hidden=remove.hidden=false;
+        remove.focus({preventScroll:true});
+      });
+      const submit=button("确认移出",async()=>{
+        if(submit.disabled)return;
+        submit.disabled=back.disabled=true;feedback.textContent="正在移出 "+m.name+"…";
+        try{
+          const result=await api.call("remove_member",{room:d.room,revision:d.team.revision,instance_id:m.instance_id});
+          if(result?.removed!==m.instance_id)throw Error("未确认移出结果，请查看最新名单。");
+          if(box.open)box.close();
+          api.notice("已将 "+m.name+" 移出团队");
+          try{await api.refresh()}catch{api.notice("已移出成员，等待看板更新")}
+        }catch(err){
+          const reason=String(err.message||err);
+          feedback.textContent=reason.includes("TEAM_CHANGED")?"分工已变化，请重新打开成员资料核对。":clip(reason,140);
+          submit.disabled=back.disabled=false;
+        }
+      },"sp-retire");
+      pane.append(message,feedback,actions);actions.append(back,submit);
+      main.hidden=foot.hidden=remove.hidden=true;
+      ui.notice("");main.after(pane);back.focus({preventScroll:true});
+    },"sp-remove");
+    remove.setAttribute("aria-label","将 "+m.name+" 移出团队");
+    head.querySelector(".sp-x").before(remove);
+  }
   function open(name){
     const d=current;if(!d)return;
     const m=people(d).find(x=>x.name===name||x.route===name||x.agent_id===name);
     if(!m)return;
     const lead=m.name==="coordinator",editable=d.profile_editor&&!d.archived&&(!d.team||d.team.enabled);
     const ui=sheet((lead?"协调者":m.name)+" · "+activity(m,d),m);if(!ui)return;
+    if(editable&&!lead&&d.team?.enabled&&m.instance_id)removal(ui,d,m);
     const patch={room:d.room,instance_id:m.instance_id,profile_version:m.profile_version||0,
       original_model:m.model,original_effort:m.effort??null,...(d.team?{revision:d.team.revision}:{})};
     let rename,job,work,selectSettings;
@@ -282,7 +331,12 @@
     for(const task of d.team?.tasks||[])if(task.owner===m.name&&task.state==="queued"&&task.text!==m.task)lines.push("待办 · "+task.text);
     if(m.last_error_code)lines.push("受阻 · "+m.last_error_code);
     extra.append(el("p","",lines.join("\n")||"尚未分配任务"));ui.main.append(extra);
-    if(!d.archived&&api.message)ui.foot.append(button(lead?"发给主会话":"私信",()=>{ui.box.close();api.message(m)}));
+    if(!d.archived&&api.message)ui.foot.append(button(lead?"发给主会话":"私信",()=>{
+      const live=current?.room===d.room&&!current.archived&&people(current).find(x=>m.instance_id?
+        x.instance_id===m.instance_id:(m.agent_id?x.agent_id===m.agent_id:x.name===m.name));
+      if(!live){ui.notice("这位成员已离队，请重新选择收件人。",true);return}
+      ui.box.close();api.message(live);
+    }));
     if(editable)ui.foot.append(button("取消",()=>ui.box.close()));
     ui.show(editable?async()=>{
       const value={...patch};
@@ -309,7 +363,7 @@
       const head=row.querySelector(".o2-mhead");if(!head)return;
       let line=row.querySelector(".sp-now");
       if(!line){line=el("div","sp-now");head.after(line)}
-      const next=activity(m,current);
+      const next=[window.SwarmScope.labels(m.name).join(" / "),activity(m,current)].filter(Boolean).join(" · ");
       if(line.textContent!==next)set(line,next);
       row.classList.add("sp-enabled");
       row.title="查看 "+m.name+" 的资料和分工";
@@ -317,7 +371,7 @@
   }
   let observer;
   function bind(d,actions){
-    current=d;api=actions;
+    current=d;api=actions;window.SwarmScope.sync(d);
     const list=document.getElementById("members");
     if(list&&!observer){
       observer=new MutationObserver(reflect);
@@ -335,5 +389,5 @@
     if(!n||!people(current).some(x=>x.name===n||x.route===n||x.agent_id===n))return;
     e.preventDefault();e.stopImmediatePropagation();open(n);
   },true);
-  window.SwarmProfile=Object.freeze({activity,people,clip,open,editTeam,bind,bee,el,button,status});
+  window.SwarmProfile=Object.freeze({activity,people,clip,open,editTeam,editGroups,bind,bee,el,button,status});
 })();

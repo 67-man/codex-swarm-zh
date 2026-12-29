@@ -23,6 +23,6 @@ export function loadPanel(): string {
     }
   }
   cached=fs.readFileSync(path.join(dir,"basic.html"),"utf8").replace("/*INSERT_EFFORT*/",
-    ()=>["effort.js","team.js","profile.js","network.js","plane.js","comb.js"].map(f=>fs.readFileSync(path.join(dir,f),"utf8")).join("\n"));
+    ()=>["effort.js","scope.js","team.js","groups.js","profile.js","network.js","plane.js","comb.js"].map(f=>fs.readFileSync(path.join(dir,f),"utf8")).join("\n"));
   return cached;
 }

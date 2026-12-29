@@ -143,7 +143,9 @@ enabled = false
                 assert len({p['body'] for p in board if p['kind']=='done' and 'T0' not in p['body']})==4
                 assert len(done['handoffs'])==3 and all(h['state']=='done' for h in done['handoffs'])
                 print("PASS two parallel authors, automatic verifier and follow-up by original author",api.calls)
-                assert call('edit_team',room=room,revision=done['revision'],team_name='雨燕计划',group_label='交付模块')['saved']
+                departments=[dict(name="开发",members=["alice","ben"]),dict(name="验收",members=["charlie"])]
+                assert call('edit_team',room=room,revision=done['revision'],team_name='雨燕计划',group_label='交付模块',groups=departments)['saved']
+                assert inspect_team(call)['groups']==departments
                 panel=call('view_state',room=room,mode="inline")
                 ben=next(m for m in panel['members'] if m['name']=='ben')
                 choices=call("member_models",room=room,instance_id=ben["instance_id"])["models"]
@@ -232,6 +234,24 @@ enabled = false
                 change(call,"assign",tasks=[dict(group="复查",text="检查证据")])
                 done=settle(call,5)
                 assert len(api.calls)==start+10 and roster(done)==roster(ready)
+                # Each entry point must keep the room, history and surviving threads.
+                history=call("team_board")["posts"]
+                assert all("direct_ids" in p for p in history)
+                threads={m["name"]:m["thread_id"] for m in done["roster"]}
+                call("view_state",room=room,mode="inline")
+                former=done["roster"][1]
+                removed=call("remove_member",room=room,revision=done["revision"],instance_id=former["instance_id"])
+                assert removed["removed"]==former["instance_id"] and not removed["workspace_removed"]
+                assert call("swarm",action="kill",name=names[1])["killed"][0]["workspace_removed"] is False
+                changed=change(call,"remove",member=names[2])
+                assert changed["room"]==room and changed["worker_count"]==2 and not changed.get("warning")
+                assert changed["groups"]==[dict(name="复查",members=names[3:])]
+                assert all(m["thread_id"]==threads[m["name"]] for m in changed["roster"])
+                assert len(call("team_board")["posts"])==len(history) and len(api.calls)==start+10
+                change(call,"assign",tasks=[dict(group="复查",text="原组继续复查")])
+                done=settle(call,7)
+                assert len(api.calls)==start+12 and all(m["thread_id"]==threads[m["name"]] for m in done["roster"])
+                print("PASS profile, legacy kill, team remove, two original workers continue in the same room")
                 change(call,"close",confirm_close=True,expected_head_seq=done["head_seq"])
                 print("PASS",original["runtime_version"],"3 plus 2 workers, one passive warning, same room and all five threads continue")
         finally:

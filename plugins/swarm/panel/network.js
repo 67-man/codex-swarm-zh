@@ -37,51 +37,32 @@
   function history(d,list){
     const names=new Set(list.map(m=>m.name)),posts=new Map(),frames=[],pending=[];
     const jobs=d.team?.tasks||[],bySeq=new Map(jobs.filter(j=>j.seq).map(j=>[j.seq,j]));
-    const targets=new Map([...jobs,...(d.team?.recent||[])].map(j=>[j.id,j.seq]));
-    const transfers=new Map(),proofs=new Set();
     const unique=new Set();
-    function move(p,from,to,kind,source){
-      const origin=source?.seq;
-      if(!names.has(from)||!names.has(to)||to===from)return;
-      const id=[p.seq,from,to,kind,origin].join("/");
-      if(unique.has(id))return;
-      unique.add(id);
-      const state=kind==="pass"?"delivered":"message";
-      const item={id,seq:p.seq,ts:p.ts,from,to,kind,state,source:origin,
-        body:(source??p).body||"",post:p.seq,code:p.kind};
-      frames.push(item);
-      if(kind==="pass")proofs.add([origin||p.seq,from,to].join("/"));
-    }
+    const targets=new Map([...jobs,...(d.team?.recent||[])].map(j=>[j.id,j.seq]));
     for(const p of d.posts||[])if(Number.isSafeInteger(p.seq))posts.set(p.seq,p);
-    for(const h of d.team?.handoffs||[]){
-      const dest=targets.get(h.target);
-      if(h.state!=="waiting"&&h.reply&&dest){
-        const prior=transfers.get(dest)??[];
-        prior.push(h);transfers.set(dest,prior);
-      }
-    }
+    // Direct targets come from the delivery ledger, not from scanning prose.
+    // Broadcasts, group membership and prerequisite references never create
+    // private traffic. A forwarded artefact stays attached to its dispatch.
     for(const p of posts.values()){
+      if(!names.has(p.sender))continue;
       const kind=classify(p);
-      const tos=Array.from(new Set(p.to||[])).filter(t=>names.has(t)&&t!==p.sender);
-      for(const to of tos)move(p,p.sender,to,kind);
-      // The forward is a distinct leg of this same numbered dispatch.
-      // A source post alone does not mean the downstream worker received it.
-      if(kind==="assign"){
-        for(const to of tos){
-          const refs=new Set(references(p,bySeq.get(p.seq)));
-          for(const h of transfers.get(p.seq)||[])if(h.to===to&&posts.get(h.reply)?.sender===h.from)refs.add(h.reply);
-          for(const seq of refs){
-            const source=posts.get(seq);
-            if(source&&seq<p.seq&&source.sender!==lead)move(p,source.sender,to,"pass",source);
-          }
-        }
+      const refs=references(p,bySeq.get(p.seq));
+      const sources=[...new Set(refs)].filter(n=>n<p.seq&&posts.has(n));
+      const toList=Array.isArray(p.direct)?p.direct:p.broadcast||p.to?.includes("all")?[]:p.to||[];
+      for(const to of toList){
+        if(to===p.sender||!names.has(to))continue;
+        const id=JSON.stringify([p.seq,p.sender,to]);
+        if(unique.has(id))continue;
+        unique.add(id);
+        frames.push({id,seq:p.seq,ts:p.ts,from:p.sender,to,kind,state:kind==="pass"?"delivered":"message",
+          sources,body:p.body||"",post:p.seq,code:p.kind});
       }
     }
     const seen=new Set();
     function wait(from,to,h){
       if(!names.has(from)||!names.has(to)||to===from)return;
       const id=["wait",h.source,h.target,from,to].join("/");
-      if(seen.has(id)||proofs.has([h.reply,from,to].join("/")))return;
+      if(seen.has(id))return;
       seen.add(id);
       const job=jobs.find(j=>j.id===h.target);
       pending.push({id,from,to,kind:"wait",state:"waiting",target:h.target,
@@ -97,7 +78,7 @@
       const prev=jobs.find(p=>p.id===source);
       if(prev)wait(prev.owner,j.owner,{source,target:j.id,state:"waiting"});
     }
-    frames.sort((a,b)=>a.seq-b.seq||Number(!!a.source)-Number(!!b.source));
+    frames.sort((a,b)=>a.seq-b.seq);
     return {frames,pending};
   }
   // Multiple streams between two bees retain their distinct direction & meaning.
@@ -113,7 +94,7 @@
     return [...channels.values()];
   }
   function lines(d,list){
-    const {frames,pending}=history(d,list);return links(frames,pending);
+    const {frames,pending}=history(d,list);return links(frames);
   }
   function order(members,groups){
     const index=n=>{const i=groups.findIndex(g=>g.members.includes(n));return i<0?groups.length:i};
@@ -121,5 +102,46 @@
     // the display name never rotate a bee to the opposite side of the hive.
     return [...members].sort((a,b)=>Number(b.name===lead)-Number(a.name===lead)||index(a.name)-index(b.name));
   }
-  window.SwarmNetwork=Object.freeze({history,lines,links,title,types,classify,summary,order,pair});
+  // A worker appears only once in the overview. Shared members are also
+  // reachable under every one of their groups in the focused view.
+  function scene(members,groups=[],focus=""){
+    const ordered=order(members,groups);
+    const leadNode=ordered.find(m=>m.name===lead);
+    const selected=groups.find(g=>g.name===focus);
+    const workers=ordered.filter(m=>m!==leadNode&&(!selected||selected.members.includes(m.name)));
+    const packs=[],faces=[],index=new Map();
+    function pack(name,items,compact=false,all=items){
+      if(!all.length)return;
+      const pile={name,items,all,compact,rows:[],id:name?"g:"+name:"m:"+(items[0].instance_id||items[0].name)};
+      packs.push(pile);
+      for(const m of compact?[null]:items){
+        const row={id:m?"p:"+(m.instance_id||m.route||m.name):pile.id,member:m,pack:packs.length-1,
+          group:name,title:m?title(m.name):name,items:m?[m]:items};
+        for(const who of row.items)index.set(who.name,faces.length);
+        pile.rows.push(faces.length);faces.push(row);
+      }
+    }
+    if(leadNode)pack("",[leadNode]);
+    const unassigned=new Set(workers);
+    if(!selected)for(const g of groups){
+      const all=workers.filter(m=>g.members.includes(m.name));
+      const items=all.filter(m=>unassigned.delete(m));
+      pack(g.name,items,items.length!==all.length||all.length>2||all.length>1&&workers.length>5,all);
+    }
+    for(const m of unassigned)pack("",[m]);
+    return {packs,faces,index};
+  }
+  function traffic(frames,index){
+    const pairs=new Map();
+    for(const e of frames){
+      const x=index.get(e.from),y=index.get(e.to);
+      if(x==null||y==null||x===y)continue;
+      const a=Math.min(x,y),b=Math.max(x,y),key=a+":"+b;
+      let row=pairs.get(key);
+      if(!row){row={key,a,b,events:[]};pairs.set(key,row)}
+      row.events.push(e);
+    }
+    return pairs;
+  }
+  window.SwarmNetwork=Object.freeze({scene,traffic,history,lines,links,title,types,classify,summary,order,pair});
 })();

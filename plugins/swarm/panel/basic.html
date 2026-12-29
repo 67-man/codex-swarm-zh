@@ -58,10 +58,15 @@ window.addEventListener('message',e=>{
 });
 function fail(err){$('live').className='bad';$('live').textContent='未同步';$('error').textContent=err.message}
 function teamView(d){
+ if(d.empty)window.SwarmScope.sync(d);
  if(!d.empty)window.SwarmProfile?.bind({...d,posts},{
   call:async(name,args)=>data(await rpc("tools/call",{name,arguments:args})),refresh:()=>poll(),
   notice:text=>{$('error').dataset.type='send';$('error').textContent=text},
-  message:m=>{change(0);$('dest').value=m.name;$('msg').focus()}
+  message:m=>{
+   const target=members.find(v=>v.status!=='retired'&&v.name===m.name&&(!m.instance_id||m.instance_id===v.instance_id));
+   if(!target){$('error').textContent='原成员已离队，请重新选择。';return}
+   change(0);$('dest').value=target.name;bindRecipient();$('msg').focus()
+  }
  });
  window.SwarmTeam.render(d,canSend?async text=>{
  const ack=await rpc('ui/message',{role:'user',content:[{type:'text',text}]});if(ack?.isError)throw Error('未发送');
@@ -82,6 +87,12 @@ async function poll(){
  if(last<d.total)setTimeout(poll,10)
  }catch(err){fail(err)}finally{loading=false}
 }
+let recipient="",recipientLost=false;
+function bindRecipient(){
+ const who=members.find(m=>m.name===$('dest').value&&m.status!=='retired');
+ recipient=who?.instance_id||who?.agent_id||"";recipientLost=false;
+}
+$('dest').addEventListener("change",bindRecipient);
 function options(el,all){
  let val=el.value,html=(all?'<option value="">全部</option>':'')+members.filter(m=>all||m.status!=='retired').map(m=>'<option value="'+esc(m.name)+'">@'+esc(m.name)+'</option>').join('');
  if(el.dataset.items!==html){el.innerHTML=html;el.dataset.items=html;if([...el.options].some(o=>o.value===val))el.value=val}
@@ -89,14 +100,22 @@ function options(el,all){
 const avatar=n=>'<button class="avatar" data-person="'+esc(n)+'" style="color:'+color(n)+'"><img width="26" height="21" alt="'+esc(n)+'" src="'+esc(window.SwarmIdentity.beeSrc(n))+'"></button>';
 const link=n=>'<button class="link" data-person="'+esc(n)+'">'+esc(n)+'</button>';
 const stamp=p=>new Date(p.ts).toLocaleTimeString('zh-CN',{hour12:false});
+document.addEventListener("swarm-scope-change",()=>draw());
 function draw(){
  options($('member'),true);options($('dest'),false);
+ if(!recipient&&!recipientLost)bindRecipient();
+ if(recipient){
+   const dest=members.find(m=>(m.instance_id||m.agent_id)===recipient&&m.status!=="retired");
+   if(dest)$('dest').value=dest.name;
+   else{recipientLost=true;recipient="";$('dest').selectedIndex=-1}
+ }
+ if(recipientLost)$('dest').selectedIndex=-1;
  let n=$('member').value,q=$('search').value.trim().toLowerCase(),dir=$('dir').selectedIndex,top=area.scrollTop;
- $('count').textContent=members.filter(m=>m.status==='active').length+' 活跃 · '+posts.length+' 帖';
+ $('count').textContent=members.filter(m=>window.SwarmScope.allows(m.name)&&m.status==='active').length+' 活跃 · '+posts.filter(p=>window.SwarmScope.matches(p.sender,p.to)).length+' 帖';
  $('filters').hidden=tab===2;for(let id of ['member','dir','follow'])$(id).hidden=tab!==0;
  $('search').placeholder=tab?'搜索成员':'搜索消息';$('info').hidden=true;$('caption').textContent='';
  if(tab===0){
- let list=posts.filter(p=>(!n||(dir!==2&&p.sender===n)||(dir!==1&&(p.to.includes(n)||p.to.includes('all'))))&&[p.sender,p.body,...p.to].join(' ').toLowerCase().includes(q));
+ let list=posts.filter(p=>window.SwarmScope.matches(p.sender,p.to)&&(!n||(dir!==2&&p.sender===n)||(dir!==1&&(p.to.includes(n)||p.to.includes('all'))))&&[p.sender,p.body,...p.to].join(' ').toLowerCase().includes(q));
  let m=members.find(m=>m.name===n);if(m){$('info').hidden=false;$('info').textContent=m.role+' · '+window.SwarmEffort.model(m)+' · '+m.task}
  let fresh=list.find(p=>p.seq>seen);
  area.innerHTML=list.map(p=>(fresh===p&&!following?'<div class="new">新消息</div>':'')+'<article>'+avatar(p.sender)+'<div class="grow"><div class="line">'+link(p.sender)+'<small>→ '+(p.to.map(x=>x==='all'?'全体':'@'+esc(x)).join(' ')||esc('#'+(p.channel||'main')))+'</small><time>#'+p.seq+' · '+stamp(p)+'</time></div><p><small class="'+esc(p.kind)+'">'+esc(label[p.kind])+'　</small>'+esc(p.body)+'</p></div></article>').join('')||'<div class="empty">'+(posts.length?'没有匹配的消息':'等待协调者发布分工')+'</div>';
@@ -105,22 +124,27 @@ function draw(){
  }else if(tab===1){
  let open=area.querySelector('details')?.open;
  area.innerHTML=['coordinator','active','blocked','standby','retired'].map((s,i)=>{
- let group=members.filter(m=>(i?m.name!=='coordinator'&&m.status===s:m.name==='coordinator')&&[m.name,m.display_name,m.role,m.task,m.model].join(' ').toLowerCase().includes(q));if(!group.length)return '';
+ let group=members.filter(m=>window.SwarmScope.allows(m.name)&&(i?m.name!=='coordinator'&&m.status===s:m.name==='coordinator')&&[m.name,m.display_name,m.role,m.task,m.model].join(' ').toLowerCase().includes(q));if(!group.length)return '';
  let title=['协调者','执行中','受阻','待命','已移除'][i]+' · '+group.length;
- let body=group.map(m=>{let p=posts.findLast(x=>x.sender===m.name);return '<article>'+avatar(m.name)+'<div class="grow">'+link(m.name)+' <small class="'+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'">'+esc(m.role)+' · '+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'</small><p>'+esc(window.SwarmProfile?.activity(m,{archived,title:$('title').textContent})||m.task)+'</p><div class="dim">'+esc(window.SwarmEffort.model(m))+(p?'　#'+p.seq:'')+'</div>'+'</div></article>'}).join('');
+ let body=group.map(m=>{let p=posts.findLast(x=>x.sender===m.name);return '<article>'+avatar(m.name)+'<div class="grow">'+link(m.name)+' <small class="'+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'">'+esc([...window.SwarmScope.labels(m.name),m.role].join(' · '))+' · '+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'</small><p>'+esc(window.SwarmProfile?.activity(m,{archived,title:$('title').textContent})||m.task)+'</p><div class="dim">'+esc(window.SwarmEffort.model(m))+(p?'　#'+p.seq:'')+'</div>'+'</div></article>'}).join('');
  return i===4?'<details '+(open?'open':'')+'><summary>'+title+'</summary>'+body+'</details>':'<h4>'+title+'</h4>'+body
  }).join('')||'<div class="empty">没有匹配的成员</div>';area.scrollTop=top;$('caption').textContent='点击成员可查看相关消息';
  }
 }
 function change(i){tab=i;window.SwarmComb?.tab(i===2);tabs.forEach((b,j)=>b.classList.toggle('on',i===j));$('search').value='';draw()}
 tabs.forEach((b,i)=>b.onclick=()=>change(i));
-area.onclick=e=>{let n=e.target.closest('[data-person]')?.dataset.person;if(n){$('member').value=n;$('dir').selectedIndex=0;if(members.find(m=>m.name===n)?.status!=='retired')$('dest').value=n;change(0)}};
+area.onclick=e=>{let n=e.target.closest('[data-person]')?.dataset.person;if(n){$('member').value=n;$('dir').selectedIndex=0;if(members.some(m=>m.name===n&&m.status!=='retired')){$('dest').value=n;bindRecipient()}change(0)}};
 for(let id of ['member','dir','search'])$(id).oninput=draw;
 $('follow').onclick=()=>{following=!following;$('follow').classList.toggle('on',following);draw()};
 $('expand').onclick=async()=>{if($('expand').disabled)return;$('expand').disabled=true;try{let mode=full?'inline':'fullscreen',r=await rpc('ui/request-display-mode',{mode});context({displayMode:r.mode});if(r.mode!==mode)throw Error('当前宿主未开放该显示方式');poll()}catch(e){$('error').dataset.type='send';$('error').textContent=e.message}finally{$('expand').disabled=false}};
-$('send').onsubmit=async e=>{e.preventDefault();let msg=$('msg').value.trim();if(!msg||!room||archived)return;let text='$swarm @'+$('dest').value+' [room '+room+'] '+msg;
+$('send').onsubmit=async e=>{e.preventDefault();let msg=$('msg').value.trim();if(!msg||!room||archived)return;
+ const target=members.find(m=>m.name===$('dest').value&&m.status!=='retired');
+ if(recipientLost||!target||(target.instance_id||target.agent_id||"")!==recipient){
+   $('error').dataset.type='send';$('error').textContent='请重新选择收件人。';return;
+ }
+ let text='$swarm @'+$('dest').value+' [room '+room+'] '+msg;
  $('submit').disabled=true;try{if($('dest').value!=='coordinator'){
- const ack=data(await rpc('tools/call',{name:'direct_message',arguments:{room,name:members.find(m=>m.name===$('dest').value)?.route??$('dest').value,text:msg}}));
+ const ack=data(await rpc('tools/call',{name:'direct_message',arguments:{room,name:target.route??target.name,instance_id:target.instance_id,text:msg}}));
  if(!['started','steered'].includes(ack.delivery))throw Error('未确认');
  $('msg').value='';$('error').dataset.type='send';$('error').textContent='已转交 @'+($('dest').value||ack.member);poll();return
  }if(!canSend)throw Error('不支持转达');let r=await rpc('ui/message',{role:'user',content:[{type:'text',text}]});if(r?.isError)throw Error('转达失败');$('msg').value='';$('error').dataset.type='send';$('error').textContent='已提交主会话，等待协调者处理'}catch(err){$('msg').value=text;$('msg').select();$('error').dataset.type='send';$('error').textContent='无法确认送达，请检查主会话后再复制指令'}finally{$('submit').disabled=false}};

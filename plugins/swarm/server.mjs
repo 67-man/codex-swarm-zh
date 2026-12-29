@@ -114,7 +114,7 @@ function loadPanel() {
   }
   cached = fs.readFileSync(path2.join(dir, "basic.html"), "utf8").replace(
     "/*INSERT_EFFORT*/",
-    () => ["effort.js", "team.js", "profile.js", "network.js", "plane.js", "comb.js"].map((f) => fs.readFileSync(path2.join(dir, f), "utf8")).join("\n")
+    () => ["effort.js", "scope.js", "team.js", "groups.js", "profile.js", "network.js", "plane.js", "comb.js"].map((f) => fs.readFileSync(path2.join(dir, f), "utf8")).join("\n")
   );
   return cached;
 }
@@ -11499,7 +11499,7 @@ function deriveOwnedWritableRoots(workspacePath, ownedPaths) {
 // src/shared/constants.ts
 import os2 from "node:os";
 import path4 from "node:path";
-var CODEX_SWARM_VERSION = "0.2.0-beta.7";
+var CODEX_SWARM_VERSION = "0.2.0-beta.8";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -11656,12 +11656,14 @@ var assignment = external_exports.strictObject({
   after: external_exports.array(external_exports.number().int().positive()).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
 });
 var teamInput = external_exports.strictObject({
-  action: external_exports.enum(["status", "enable", "organize", "assign", "pause", "resume", "resolve", "close"]),
+  action: external_exports.enum(["status", "enable", "organize", "assign", "pause", "resume", "resolve", "remove", "close"]),
+  member: address.optional().describe("remove 只按在队成员的精确名字移出一人，不重建团队。"),
+  instance_id: external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional().describe("remove 可使用 status 中的在队成员实例标识。"),
   room: external_exports.string().uuid().optional(),
   revision: external_exports.number().int().positive().optional(),
   team_name: teamName.optional().describe("仅在用户要求改名时填写，中英文均可。默认生成随机英文队名。"),
   group_label: groupLabel.optional().describe("按任务自选分类称呼，如制作环节、交付模块、研究方向。没有必要就留空。"),
-  groups: external_exports.array(group).max(16).optional().describe("完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
+  groups: external_exports.array(group).max(16).optional().describe("大型任务初次分工时按实际协作关系整理。完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
   positions: external_exports.record(name, shortText).optional().describe("每位成员在项目中的简短职位，只在详情展示。"),
   current_work: external_exports.record(name, shortText).optional().describe("更新本轮工作短句，包括 coordinator。仅更新显示，不会派发任务。"),
   roles: external_exports.record(name, external_exports.string().trim().min(1).max(320)).optional().describe("按成员标识更新长期职责，包括 coordinator。"),
@@ -11699,6 +11701,7 @@ var TeamCoordinator = class {
   wakes;
   activate;
   owners = /* @__PURE__ */ new Map();
+  removing = /* @__PURE__ */ new Map();
   claim(room2, thread, bridge, create = false) {
     this.store.claimTeam(room2, thread, bridge, create);
     this.owners.set(room2, bridge);
@@ -11840,6 +11843,53 @@ var TeamCoordinator = class {
   workers(id) {
     return this.store.listMembers(id, { includeKilled: false }).filter((m) => m.role === "worker" && m.isCurrentAlias);
   }
+  removalTarget(room2, input) {
+    this.bridge(room2);
+    const t = this.store.teamState(room2);
+    if (!t || t.closedAt || input.room !== room2 || this.store.getSwarm(room2)?.status !== "ACTIVE")
+      throw Error("TEAM_SCOPE: 请在原对话的活动团队操作。");
+    if (input.revision !== t.revision) throw Error("TEAM_CHANGED: 分工有变化，请先核对成员。");
+    if (input.action !== "remove" || !(input.member || input.instance_id) || Object.keys(input).some((k) => !["action", "room", "revision", "member", "instance_id"].includes(k)))
+      throw Error("TEAM_MEMBER: 每次只指定一名工作成员。");
+    const targets = this.workers(room2).filter((m) => (!input.instance_id || m.instanceId === input.instance_id) && (!input.member || matchesMember(m, input.member)));
+    if (targets.length !== 1) throw Error("TEAM_MEMBER: 未找到指定的在队工作成员，不能移除指挥官或整组。");
+    return targets[0];
+  }
+  // Defer parking while the selected turn is being interrupted. If the
+  // request fails, restore normal handling of the actual completion.
+  holdRemoval(m) {
+    const key = m.swarmId + ":" + m.instanceId;
+    const hold = {};
+    this.removing.set(key, hold);
+    return (committed) => {
+      this.removing.delete(key);
+      if (!committed && hold.finished) this.onPark(...hold.finished);
+    };
+  }
+  commitRemoval(room2, input, id) {
+    if (this.removalTarget(room2, input).instanceId !== id || !this.removing.has(room2 + ":" + id)) throw Error("TEAM_CHANGED");
+    return this.store.retireTeamWorker(room2, this.bridge(room2), input.revision, id, (t) => {
+      t.groups = t.groups.map((g) => ({ ...g, members: g.members.filter((n) => n !== id) })).filter((g) => g.members.length);
+      delete t.names[id];
+      delete t.roles[id];
+      delete t.positions?.[id];
+      delete t.work?.[id];
+      const cancelled = /* @__PURE__ */ new Set();
+      for (const j of t.jobs) if (j.owner === id && !terminal(j)) {
+        j.state = "cancelled";
+        cancelled.add(j.id);
+      }
+      for (const j of t.jobs) {
+        if (terminal(j)) continue;
+        const missing = j.after.filter((n) => cancelled.has(n));
+        if (!missing.length) continue;
+        j.state = "review";
+        j.removed_dependencies = [...j.removed_dependencies ?? [], ...missing];
+        j.after = j.after.filter((n) => !cancelled.has(n));
+        j.predecessors = j.predecessors?.filter((p) => !cancelled.has(p.id));
+      }
+    });
+  }
   // The task and the sequenced delivery are committed in one SQLite transaction.
   // Only the intended worker receives a wakeup, even if the task quotes @all.
   change(room2, input) {
@@ -11928,6 +11978,7 @@ var TeamCoordinator = class {
               m.lastErrorCode = null;
             }
             j.state = "queued";
+            delete j.removed_dependencies;
             delete j.initial;
             delete j.checkOnDelivery;
             delete j.seq;
@@ -11974,7 +12025,7 @@ var TeamCoordinator = class {
   }
   dispatch(t, workers, room2, append, launch, parking) {
     for (const m of workers) {
-      if (m.runState === "working" || m.activeTurnId || m.lastErrorCode || !m.threadId || launch.includes(m.instanceId) || m.instanceId !== parking && this.wakes.hasPendingWork(room2, m.instanceId)) continue;
+      if (this.removing.has(room2 + ":" + m.instanceId) || m.runState === "working" || m.activeTurnId || m.lastErrorCode || !m.threadId || launch.includes(m.instanceId) || m.instanceId !== parking && this.wakes.hasPendingWork(room2, m.instanceId)) continue;
       const job = t.jobs.find((j) => j.owner === m.instanceId && !terminal(j));
       if (!job || job.state !== "queued" || job.after.length) continue;
       const role = t.roles[m.instanceId] ?? "";
@@ -11995,6 +12046,11 @@ var TeamCoordinator = class {
   }
   onPark(m, ok, otherMentions) {
     const room2 = m.swarmId;
+    const hold = this.removing.get(room2 + ":" + m.instanceId);
+    if (hold) {
+      hold.finished = [m, ok, otherMentions];
+      return;
+    }
     const bridge = this.owners.get(room2);
     if (!bridge || !this.store.ownsTeam(room2, bridge)) return;
     const prev = this.store.teamState(room2);
@@ -12044,7 +12100,7 @@ function workerCount(roster, joining = 0) {
 
 // src/native-panel.ts
 var teamBoardInput = external_exports.strictObject({ view: external_exports.literal("network").optional() });
-var uri = "ui://swarm-zh/v0.2.0-beta.7/board.html";
+var uri = "ui://swarm-zh/v0.2.0-beta.8/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var teamUri = uri.replace("/board.html", "/team.html");
@@ -12066,9 +12122,10 @@ var open = external_exports.strictObject({
 var state = external_exports.strictObject({ room, after: external_exports.number().int().nonnegative().default(0), mode: external_exports.enum(["inline", "fullscreen"]).optional() });
 var result = (d, ui = false) => ({ structuredContent: d, content: [{ type: "text", text: JSON.stringify(d) }], ...ui ? { _meta: meta } : {} });
 var schema = (v) => external_exports.toJSONSchema(v, { io: "input" });
-var direct = external_exports.strictObject({ room, name: address, text: external_exports.string().trim().min(1).max(8e3) });
+var direct = external_exports.strictObject({ room, instance_id: external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional(), name: address, text: external_exports.string().trim().min(1).max(8e3) });
 var instance = external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/);
 var memberModels = external_exports.strictObject({ room, instance_id: instance });
+var removeMember = external_exports.strictObject({ room, revision: external_exports.number().int().positive(), instance_id: instance });
 var editMember = external_exports.strictObject({
   room,
   instance_id: instance,
@@ -12083,7 +12140,7 @@ var editMember = external_exports.strictObject({
   model: external_exports.string().min(1).max(128).optional(),
   effort: external_exports.enum(effortLevels).optional()
 });
-var editTeam = external_exports.strictObject({ room, revision: external_exports.number().int().positive(), team_name: teamName.optional(), group_label: groupLabel.optional() });
+var editTeam = external_exports.strictObject({ room, revision: external_exports.number().int().positive(), team_name: teamName.optional(), group_label: groupLabel.optional(), groups: teamInput.shape.groups });
 var appOnly = { ui: { visibility: ["app"] } };
 var finish = external_exports.strictObject({
   room,
@@ -12098,8 +12155,9 @@ var recovery = external_exports.strictObject({
 });
 var tools = [
   { name: "member_models", description: "只读查询本工作端可选模型及思考强度。", inputSchema: schema(memberModels), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: appOnly },
+  { name: "remove_member", description: "仅从当前团队移出一个实例，保留团队、工作目录和历史。", inputSchema: schema(removeMember), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }, _meta: appOnly },
   { name: "edit_member", description: "保存成员资料及下一轮模型设置。不发消息或启动成员。", inputSchema: schema(editMember), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, _meta: appOnly },
-  { name: "edit_team", description: "修改当前团队名及协作分类的称呼。", inputSchema: schema(editTeam), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, _meta: appOnly },
+  { name: "edit_team", description: "一次保存团队名、分类称呼和完整分组，不会派发任务。", inputSchema: schema(editTeam), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, _meta: appOnly },
   {
     name: "team_context",
     description: "仅用于 UserPromptSubmit 的只读团队提醒，不传入用户消息。",
@@ -12115,7 +12173,7 @@ var tools = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: teamMeta
   },
-  { name: "team_mode", title: "持续团队", description: "同一对话每轮工作先用 status 找回原班成员。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，organize 用 group_label、groups 选择适合本任务的分类名称，设置 positions、current_work。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。", inputSchema: schema(teamInput), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
+  { name: "team_mode", title: "持续团队", description: "同一对话每轮工作先用 status 找回原班成员。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。", inputSchema: schema(teamInput), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
   { name: "finish_swarm", description: "仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。", inputSchema: schema(finish), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
   { name: "resume_after_auth", description: "Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.", inputSchema: schema(recovery), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "direct_message", description: "Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.", inputSchema: schema(direct), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
@@ -12230,6 +12288,7 @@ var NativePanel = class {
         workspace: m.workspaceMode
       };
     });
+    const endpoints = new Map(raw.map((m) => [m.instanceId, m]));
     const posts = this.store.queryMessages({ swarmId: id, since: after, limit: 60, includeBriefBodies: true }).map((p) => ({
       seq: p.seq,
       ts: p.createdAtMs,
@@ -12237,7 +12296,14 @@ var NativePanel = class {
       sender: names.get(p.senderInstanceId) ?? p.senderName,
       kind: p.kind,
       channel: p.channel,
-      to: p.mentions.length ? p.mentions.map((x) => names.get(x.targetInstanceId) ?? x.mentionToken.replace(/^@/, "")) : p.bodyText.includes("@all") ? ["all"] : []
+      sender_id: p.senderInstanceId,
+      target_ids: p.mentions.map((x) => x.targetInstanceId),
+      broadcast: p.mentions.some((x) => x.mentionToken === "@all"),
+      direct_ids: p.mentions.flatMap((x) => {
+        const target = endpoints.get(x.targetInstanceId);
+        return target && matchesMember(target, x.mentionToken.slice(1)) ? [x.targetInstanceId] : [];
+      }),
+      to: p.mentions.flatMap((x) => names.get(x.targetInstanceId) ?? [])
     }));
     return { room: id, title: r.title, project: r.cwd, after, total: r.headSeq, members, posts, team, ...workerCount(raw), profile_editor: true, archived: id !== this.active || r.status !== "ACTIVE" };
   }
@@ -12255,6 +12321,12 @@ var NativePanel = class {
       const models = await this.lifecycle.memberModels();
       this.requireLivePanel(p.room);
       return result({ models });
+    }
+    if (name2 === "remove_member") {
+      const p = removeMember.parse(raw);
+      this.requireLivePanel(p.room);
+      const next = await this.lifecycle.changeTeam(p.room, { ...p, action: "remove" });
+      return result({ removed: p.instance_id, revision: next.revision, workspace_removed: false });
     }
     if (name2 === "edit_team") {
       const p = editTeam.parse(raw);
@@ -12287,7 +12359,7 @@ var NativePanel = class {
       const paused = this.store.teamState(current.swarmId)?.paused;
       return result({ hookSpecificOutput: {
         hookEventName: "UserPromptSubmit",
-        additionalContext: paused ? "当前对话有一支已暂停的蜂群团队。保留原成员，除非用户要求继续，不派发任务。" : "仅对主会话生效。当前蜂群持续协作。每轮项目工作先读 team_mode status。明确下一步时预排队列；每位成员交付后立即核对、返修、交接或分配未完成项，无须等待其他人。回到总目标确认验收后才待命，已在队列的任务不重复派。纯问答、查看、暂停、禁止委派时不要派工。"
+        additionalContext: paused ? "当前对话有一支已暂停的蜂群团队。保留原成员，除非用户要求继续，不派发任务。" : "仅对主会话生效。当前蜂群持续协作。每轮项目工作先读 team_mode status。大型工作按实际模块用 organize 分组，保留用户的分组和名称。明确下一步时预排队列；每位成员交付后立即核对、返修、交接或分配未完成项，无须等待其他人。回到总目标确认验收后才待命，已在队列的任务不重复派。纯问答、查看、暂停、禁止委派时不要派工。"
       } });
     }
     if (name2 === "team_board") {
@@ -12376,6 +12448,8 @@ var NativePanel = class {
       const d = direct.parse(raw);
       const v = this.viewed.get(d.room);
       if (d.room !== this.active || this.lastRoom !== this.active || !v || Date.now() - v.time > 3e4) throw Error("No live board for this room");
+      if (d.instance_id && this.store.getActiveMemberByName(d.room, d.name)?.instanceId !== d.instance_id)
+        throw Error("TEAM_CHANGED: 原收件人已离队，请重新选择。");
       return result(await this.lifecycle.direct(d.room, d.name, d.text));
     }
     if (name2 === "panel_status") {
@@ -12390,7 +12464,18 @@ var NativePanel = class {
     const a = structuredClone(arg);
     const currentTeam = this.store.teamState(this.active);
     if (currentTeam && !this.store.ownsTeam(this.active, this.bridge)) throw Error("TEAM_SCOPE: 无法接管其他连接的团队。");
-    if (currentTeam && name2 === "swarm" && a.action === "kill") throw Error("TEAM_RETAINED: 团队模式保留成员，不能直接清空或移除。");
+    if (currentTeam && name2 === "swarm" && a.action === "kill") {
+      if (a.cascade || a.force || a.all || a.all_workers || a.names || typeof a.name !== "string" || Object.keys(a).some((k) => !["action", "name", "cascade", "all_workers", "force"].includes(k)))
+        throw Error("TEAM_MEMBER: 只支持精确点名单独移出一人，不能级联或清空团队。");
+      const m = this.lifecycle.teams.removalTarget(this.active, {
+        action: "remove",
+        room: this.active,
+        revision: currentTeam.revision,
+        member: address.parse(a.name)
+      });
+      a.name = m.logicalName;
+      a.cascade = false;
+    }
     if (currentTeam?.paused && name2 === "swarm" && a.action === "add") throw Error("团队已暂停。");
     if (name2 === "swarm" && a.action === "add") {
       const roster = this.store.listMembers(this.active, { includeKilled: false });
@@ -12921,10 +13006,10 @@ var swarmAddMemberSchema = external_exports.object({
 }).strict();
 var swarmSchema = external_exports.object({
   action: swarmActionEnum.describe("Operation to perform on the swarm."),
-  name: external_exports.string().min(1).toLowerCase().optional().describe("Target member logical name (or base prefix when n > 1 or tasks is set). Mutually exclusive with members/names."),
-  names: external_exports.array(external_exports.string().min(1).toLowerCase()).min(1).optional().describe("Batch list of target member names for action='merge' or action='kill'. Mutually exclusive with name."),
+  name: external_exports.string().min(1).toLowerCase().optional().describe("kill 只接受一位在队成员的名字，可用中文名、英文名或原标识。保留原房间、历史和工作目录。"),
+  names: external_exports.array(external_exports.string().min(1).toLowerCase()).min(1).optional().describe("批量合并操作的成员名列表。持续团队不支持批量移除。"),
   members: external_exports.array(swarmAddMemberSchema).min(1).optional().describe("按任务需要加入成员。超过 3 名 worker 只提示并发和额度消耗，不阻止加入，不需要确认。省略 name 自动分配英文名。独立复核员传 verifier=true。 Mutually exclusive with name, n, and tasks."),
-  all_workers: external_exports.boolean().optional().describe("When action='kill', terminate all active workers (or caller's descendants if called by a worker). Mutually exclusive with name and names."),
+  all_workers: external_exports.boolean().optional().describe("团队中不允许批量移出。移出一人时只传 name。"),
   brief: external_exports.string().optional().describe("Assignment brief posted publicly on the board for action='add'."),
   fork: external_exports.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
   workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
@@ -12939,8 +13024,8 @@ var swarmSchema = external_exports.object({
   model_provider: external_exports.string().min(1).optional().describe("Optional model provider identifier for action='add', action='model', or action='title'."),
   effort: effortLevelEnum.optional().describe(MEMBER_FIELD_DESC.effort),
   all: external_exports.boolean().optional().describe("When action='models', include all accepted models instead of defaults."),
-  cascade: external_exports.boolean().optional().describe("When action='kill', recursively kill descendants spawned by target (default true)."),
-  force: external_exports.boolean().optional().describe("When action='kill', remove worktree/clone even if dirty or unmerged after snapshot archiving."),
+  cascade: external_exports.boolean().optional().describe("持续团队仅按名字单独移出，不支持级联。"),
+  force: external_exports.boolean().optional().describe("持续团队不支持强制清理，单独移出成员时保留工作目录。"),
   title: external_exports.string().optional().describe("Swarm title for action='title' (coordinator only)."),
   plan: swarmPlanSchema.optional().describe("Optional structured swarm goal and task plan for action='title' (may be called again mid-swarm to update plan). Keys in plan.tasks and entries in plan.threads[].tasks MUST match worker logical names (e.g. {'alice': 'Build parser', 'ben': 'Independent QA'}) so completion tracks automatically."),
   op: channelOpEnum.optional().describe("Channel sub-operation when action='channel'."),
@@ -14097,16 +14182,29 @@ var SwarmStore = class {
     });
   }
   markMemberKilled(params) {
+    return this.tx(() => this.retireRow(params));
+  }
+  // Keep the member's thread, workspace and board posts. Called inside the
+  // same transaction as the roster revision and dependency changes.
+  retireRow(params) {
     const now = params.nowMs ?? Date.now();
-    return this.tx(() => {
-      const prev = this.requireMember(params.swarmId, params.instanceId);
-      this.db.prepare(
-        `UPDATE members SET phase='KILLED', is_current_alias=0, run_state='killed', active_turn_id=NULL,
+    const prev = this.requireMember(params.swarmId, params.instanceId);
+    this.db.prepare(
+      `UPDATE members SET phase='KILLED', is_current_alias=0, run_state='killed', active_turn_id=NULL,
          idle_since_ms=NULL, archive_ref=?, updated_at_ms=?, left_after_seq=COALESCE(left_after_seq, ?)
          WHERE swarm_id=? AND instance_id=?`
-      ).run(params.archiveRef ?? prev.archiveRef, now, this.requireSwarm(params.swarmId).headSeq, params.swarmId, params.instanceId);
-      this.db.prepare("UPDATE swarms SET updated_at_ms=? WHERE swarm_id=?").run(now, params.swarmId);
-      return this.getMemberByInstanceId(params.swarmId, params.instanceId);
+    ).run(params.archiveRef ?? prev.archiveRef, now, this.requireSwarm(params.swarmId).headSeq, params.swarmId, params.instanceId);
+    this.db.prepare("UPDATE swarms SET updated_at_ms=? WHERE swarm_id=?").run(now, params.swarmId);
+    return this.getMemberByInstanceId(params.swarmId, params.instanceId);
+  }
+  retireTeamWorker(room2, bridge, revision, instance2, update) {
+    return this.changeTeam(room2, bridge, revision, (t) => {
+      const m = this.requireMember(room2, instance2);
+      if (m.role !== "worker" || m.phase !== "RUNNING" || !m.isCurrentAlias)
+        throw Error("TEAM_MEMBER: 成员已离队或不在当前团队。");
+      if (m.activeTurnId || m.runState === "working") throw Error("TEAM_BUSY: 成员还在执行，未移出团队。");
+      update(t);
+      this.retireRow({ swarmId: room2, instanceId: instance2 });
     });
   }
   deleteUnstartedMember(swarmId, instanceId) {
@@ -17098,6 +17196,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
     return this.withRosterLock(swarmId, async () => {
       const swarm = this.deps.store.getSwarm(swarmId);
       if (!swarm) throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" does not exist.`, { swarmId });
+      if (this.deps.store.teamState(swarmId)) throw Error("TEAM_SCOPE: 请在原团队按成员实例单独移出。");
       const rootTargets = [];
       if (useAllWorkers) {
         if (caller.role === "worker") {
@@ -17275,6 +17374,42 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
         }))
       };
     });
+  }
+  // Team removal retires one identity. It never expands a prefix, touches
+  // descendants, cleans a workspace, or closes the room after the last worker.
+  async removeTeamWorker(room2, input, teams) {
+    const target = teams.removalTarget(room2, input), id = target.instanceId;
+    return this.withRosterLock(room2, () => this.deps.wakeups.withMemberRpcLock(room2, id, async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      const m = teams.removalTarget(room2, input);
+      if (m.instanceId !== id || target.threadId !== m.threadId) throw Error("TEAM_CHANGED");
+      if (m.runState === "working" && !m.activeTurnId) throw Error("TEAM_BUSY: 正在启动，暂未移出成员。");
+      const finish2 = teams.holdRemoval(m);
+      let committed = false;
+      try {
+        if (m.activeTurnId) {
+          if (!m.threadId) throw Error("TEAM_BUSY: 未能定位当前任务，成员已保留。");
+          const stopped = this.deps.turnDriver.waitForTurnCompleted(room2, id, 4500);
+          void this.deps.appServer.request("turn/interrupt", { threadId: m.threadId, turnId: m.activeTurnId }).catch(() => void 0);
+          if (!await stopped) throw Error("TEAM_BUSY: 尚未确认任务停止，成员已保留。");
+        }
+        const next = teams.commitRemoval(room2, input, id);
+        committed = true;
+        this.deps.wakeups.cancel(room2, id);
+        this.deps.turnDriver.cancelRetryTimer(room2, id);
+        this.deps.wakeups.clearTurnStartDeliveredSeq(room2, id);
+        this.deps.workerTransport.clearMemberMcpAllowlist(room2, id);
+        if (m.threadId) {
+          this.deps.workspaceOps.takeTurnFiles(m.threadId);
+          if (m.runState !== "stopped") void this.deps.appServer.request("thread/unsubscribe", { threadId: m.threadId }).catch(() => void 0);
+        }
+        this.deps.emitMemberUpdated(this.deps.store.getMemberByInstanceId(room2, id));
+        this.deps.wakeups.signal(room2);
+        return next;
+      } finally {
+        finish2(committed);
+      }
+    }));
   }
   async closeTeam(swarmId, input, teams) {
     return this.withRosterLock(swarmId, async () => {
@@ -18481,6 +18616,7 @@ var LifecycleManager = class {
     return this.roster.completeSwarm(room2, expectedHead);
   }
   async changeTeam(room2, input) {
+    if (input.action === "remove") return this.roster.removeTeamWorker(room2, input, this.teams);
     if (input.action === "close") return this.roster.closeTeam(room2, input, this.teams);
     return this.teams.change(room2, input);
   }
@@ -18727,9 +18863,25 @@ var LifecycleManager = class {
       case "model":
         result2 = await this.roster.handleModel(caller, input);
         break;
-      case "kill":
-        result2 = await this.roster.handleKill(caller, input);
+      case "kill": {
+        const room2 = caller.swarmId, team = room2 && this.store.teamState(room2);
+        if (!room2 || !team) {
+          result2 = await this.roster.handleKill(caller, input);
+          break;
+        }
+        if (caller.role !== "coordinator" || !this.store.ownsTeam(room2, caller.bridgeSessionId) || !input.name || input.names || input.cascade || input.force || input.all_workers || input.all)
+          throw Error("TEAM_MEMBER: 只能由当前主会话点名移出一人。");
+        const change = { action: "remove", room: room2, member: input.name, revision: team.revision };
+        const m = this.teams.removalTarget(room2, change);
+        await this.changeTeam(room2, { ...change, instance_id: m.instanceId });
+        result2 = { status: "killed", killed: [{
+          name: m.logicalName,
+          instance_id: m.instanceId,
+          archive_ref: m.archiveRef,
+          workspace_removed: false
+        }] };
         break;
+      }
       case "merge":
         result2 = await this.roster.handleMerge(caller, input);
         break;

@@ -5,12 +5,20 @@
     if (!Array.isArray(d?.members)) return d;
     const names=new Map(d.members.map(m=>[m.route??m.name,m.handle||(
       m.name!=="coordinator" && m.display_name?.toLowerCase()===m.name ? m.display_name : m.name)]));
+    const ids=new Map(d.members.filter(m=>m.instance_id).map(m=>[m.instance_id,m.route??m.name]));
+    const route=id=>ids.get(id)??id;
     const view=n=>names.get(n)??n;
     const person=m=>({...m,route:m.route??m.name,name:view(m.route??m.name),display_name:view(m.route??m.name)});
     const team=d.team;
-    return {...d,members:d.members.map(person),posts:(d.posts??[]).map(p=>({
-      ...p,sourceName:p.sourceName??p.sender,targets:p.targets??p.to??[],sender:view(p.sourceName??p.sender),to:(p.targets??p.to??[]).map(view)
-    })),team:team&&{...team,roster:team.roster.map(person),
+    // Pins survive renames and name reuse. Re-project cached posts from
+    // the original instance ids instead of assigning old traffic to a new bee.
+    return {...d,members:d.members.map(person),posts:(d.posts??[]).map(p=>{
+      const sender=p.sender_id?route(p.sender_id):p.sourceName??p.sender;
+      const targets=p.target_ids?.map(route)??p.targets??p.to??[];
+      const direct=p.direct_ids?.map(route)??p.directRoutes??p.direct;
+      return {...p,sourceName:sender,targets,sender:view(sender),to:targets.map(view),
+        ...(Array.isArray(direct)?{directRoutes:direct,direct:direct.map(view)}:{})};
+    }),team:team&&{...team,roster:team.roster.map(person),
       groups:team.groups.map(g=>({...g,members:g.members.map(view)})),
       tasks:team.tasks.map(j=>({...j,owner:view(j.owner)})),
       handoffs:(team.handoffs??[]).map(h=>({...h,from:view(h.from),to:view(h.to)}))}};
@@ -38,7 +46,7 @@
     --wash:color-mix(in srgb,var(--ink) 4%,transparent);color:var(--ink);
     min-width:0;flex:none;padding-block:5px 2px;container-type:inline-size;position:relative;z-index:2;
     font-size:12px;line-height:1.45}
-  #sw-team[hidden],#sw-team [hidden]{display:none!important}
+  #members.sw-filtered .o2-mcoord, #sw-team[hidden],#sw-team [hidden]{display:none!important}
   #sw-team *{box-sizing:border-box}
   #sw-team button,#sw-team summary{display:inline-flex;align-items:center;gap:5px;background:none;
     color:var(--hint);padding:4px 6px;border:0;border-radius:7px;cursor:pointer;font:inherit;
@@ -66,7 +74,6 @@
     border:1px solid var(--rule);padding:4px;border-radius:11px;box-shadow:0 6px 22px #0002}
   #sw-team .tm-actions button{color:var(--ink);padding:6px 9px;text-align:left;white-space:normal;overflow-wrap:anywhere}
   #sw-team .tm-actions .tm-close{color:var(--sw-error,var(--warn,#bd4949))}
-  #sw-team .tm-groups{display:grid;padding-bottom:4px;margin-bottom:4px;border-bottom:1px solid var(--rule)}
   #sw-team .tm-names{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));
     gap:6px;max-height:min(33vh,192px);overflow:auto;scrollbar-width:thin;min-width:0;margin-top:5px}
   #sw-team button.tm-card{display:grid;grid-template-columns:32px minmax(0,1fr);gap:8px;align-items:center;
@@ -83,6 +90,11 @@
   #sw-team .tm-name{color:var(--ink);font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis}
   #sw-team .tm-effort{font-size:11px;margin-left:auto;color:var(--hint);flex:none}
   #sw-team .tm-task{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--hint)}
+  #sw-team .tm-affiliation{grid-column:1/-1;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+    font-size:10.5px;font-weight:500;color:var(--hint);opacity:.9}
+  #sw-team .tm-summary{min-width:0}
+  #sw-team .tm-top .tm-fold{max-width:42%;min-width:22px}
+  #sw-team .tm-menu{flex:none}
   #sw-team .tm-detail{padding:8px 4px 3px;color:var(--hint);max-height:110px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
   #sw-team .tm-warning{display:flex;gap:6px;align-items:center;padding:5px 8px;margin:3px 0 1px;
     font-size:11px;line-height:1.5;white-space:normal;overflow-wrap:anywhere;background:color-mix(in srgb,#e2a636 11%,transparent);
@@ -133,7 +145,14 @@
   document.addEventListener("keydown",e=>{
     const m=menu();if(m&&e.key==="Escape"){m.open=false;m.querySelector("summary").focus();e.preventDefault()}
   });
+  let lastData,lastSend;
+  document.addEventListener("swarm-scope-change",()=>{
+    if(lastData){
+      previous="";detail="";folded=false;render(lastData,lastSend);
+    }
+  });
   function render(d,send){
+    lastData=d;lastSend=send;
     const anchor=document.querySelector(".header-row,main > header");
     if(!anchor)return;
     if(lastRoom!==d.room){lastRoom=d.room;selected="";detail="";folded=false;status="";previous=""}
@@ -141,10 +160,11 @@
       root=el("section","");root.id="sw-team";root.setAttribute("aria-label","蜂群成员");
       anchor.after(root);previous="";
     }
+    selected=window.SwarmScope?.name||"";
     const team=d.team,disabled=!!d.archived||!!team?.closed_at_ms;
     if(lastRevision!==team?.revision){lastRevision=team?.revision;status=""}
     const members=d.members.filter(m=>m.status!=="retired");
-    const people=team?.roster??members.map(m=>({...m,instance_id:m.agent_id||m.name,state:m.status==="active"?"working":m.status}));
+    const people=disabled&&team&&d.members?.length?window.SwarmProfile.people(d):team?.roster??members.map(m=>({...m,instance_id:m.agent_id||m.name,state:m.status==="active"?"working":m.status}));
     // This is a room-wide, passive warning. Filtering or folding the roster
     // never changes the count, posts a message, or starts an extra turn.
     const workerCount=d.worker_count??people.filter(m=>m.name!=="coordinator"&&m.status!=="retired").length;
@@ -198,24 +218,16 @@
       pen.innerHTML='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 11 2l3 3-8 8-4 1zM9 4l3 3"/></svg>';
       top.append(pen);
     }
-    const summary=[chosen?.name,visible.length+" 人",!disabled&&running&&running+" 人工作中",
+    if(team)window.SwarmScope.mount(top);
+    const summary=[visible.length+" 人",!disabled&&running&&running+" 在做",
       !disabled&&queued&&queued+" 项待办"].filter(Boolean).join(" · ");
-    top.append(el("span","tm-summary",(disabled?"历史 · ":team?.paused?"已暂停 · ":"")+summary));
+    const counts=el("span","tm-summary",(disabled?"历史 · ":team?.paused?"已暂停 · ":"")+summary);
+    counts.title=counts.textContent;top.append(counts);
     if(!team&&!disabled)top.append(start());
-    if(team&&(!disabled||team.groups.length)){
+    if(team&&!disabled){
       const options=el("details","tm-menu"),toggle=el("summary","","···");
       toggle.title="管理团队";toggle.setAttribute("aria-label","管理团队");
       const actions=el("div","tm-actions");options.append(toggle,actions);top.append(options);
-      if(team.groups.length){
-        const groups=el("div","tm-groups");
-        for(const g of [{name:"",members:people},...team.groups]){
-          const b=btn((g.name||"全队")+" · "+g.members.length+" 人",()=>{
-            selected=g.name;detail="";folded=false;refresh();root.querySelector("summary")?.focus()
-          });
-          b.setAttribute("aria-pressed",String(g.name===selected));groups.append(b);
-        }
-        actions.append(groups);
-      }
       if(!disabled){
         const close=btn("关闭蜂群",e=>{
           if(close.dataset.confirm!=="yes"){
@@ -252,7 +264,11 @@
       if(level.startsWith("持续 "))effort.replaceChildren(el("span","tm-long","持续 "),level.slice(3));
       const activity=window.SwarmProfile?task:["blocked","review"].includes(state)?statusText+" · "+task:task;
       who.append(el("span","tm-name",address),effort);
-      copy.append(who,el("span","tm-task",activity));card.append(face,copy);
+      copy.append(who,el("span","tm-task",activity));
+      const labels=window.SwarmScope.labels(m.name);
+      if(!selected&&labels.length){
+        const line=el("span","tm-affiliation",labels.join(" · "));line.title=line.textContent;copy.append(line);
+      }card.append(face,copy);
       card.title="@"+address+" · "+statusText+"\n"+task+"\n"+effort.title+(d.profile_editor?"\n点击查看与编辑":"");
       card.setAttribute("aria-label",card.title);grid.append(card);
       if(detail===id){

@@ -201,6 +201,7 @@ export class LifecycleManager implements ILifecycleManager {
   }
 
   public async changeTeam(room:string, input:TeamInput) {
+    if (input.action==="remove") return this.roster.removeTeamWorker(room,input,this.teams);
     if (input.action==="close") return this.roster.closeTeam(room,input,this.teams);
     return this.teams.change(room,input);
   }
@@ -458,7 +459,19 @@ export class LifecycleManager implements ILifecycleManager {
         result=added;break;
       }
       case "model": result = await this.roster.handleModel(caller, input); break;
-      case "kill": result = await this.roster.handleKill(caller, input); break;
+      case "kill": {
+        const room=caller.swarmId,team=room&&this.store.teamState(room);
+        if(!room||!team){result=await this.roster.handleKill(caller,input);break}
+        if(caller.role!=="coordinator"||!this.store.ownsTeam(room,caller.bridgeSessionId)||
+          !input.name||input.names||input.cascade||input.force||input.all_workers||input.all)
+          throw Error("TEAM_MEMBER: 只能由当前主会话点名移出一人。");
+        const change:TeamInput={action:"remove",room,member:input.name,revision:team.revision};
+        const m=this.teams.removalTarget(room,change);
+        await this.changeTeam(room,{...change,instance_id:m.instanceId});
+        result={status:"killed",killed:[{name:m.logicalName,instance_id:m.instanceId,
+          archive_ref:m.archiveRef,workspace_removed:false}]};
+        break;
+      }
       case "merge": result = await this.roster.handleMerge(caller, input); break;
       default: {
         const exhaustive: never = input.action;

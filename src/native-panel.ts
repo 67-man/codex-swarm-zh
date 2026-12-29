@@ -11,10 +11,10 @@ import type {SwarmStore} from "./store/swarm-store.js";
 import type {LifecycleManager} from "./engine/lifecycle-manager.js";
 import {canonicalizePath} from "./shared/paths.js";
 import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engine/team-coordinator.js";
-import {memberLabel} from "./shared/worker-name.js";
+import {memberLabel,matchesMember} from "./shared/worker-name.js";
 import {workerCount,workerPolicy} from "./shared/worker-count.js";
 const teamBoardInput=z.strictObject({view:z.literal("network").optional()});
-const uri="ui://swarm-zh/v0.2.0-beta.7/board.html",mimeType="text/html;profile=mcp-app";
+const uri="ui://swarm-zh/v0.2.0-beta.8/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
@@ -25,14 +25,15 @@ const open=z.strictObject({project:z.string().min(1),title:z.string().min(1).max
 const state=z.strictObject({room,after:z.number().int().nonnegative().default(0),mode:z.enum(["inline","fullscreen"]).optional()});
 const result=(d:unknown,ui=false)=>({structuredContent:d,content:[{type:"text",text:JSON.stringify(d)}],...(ui?{_meta:meta}:{})});
 const schema=(v:z.ZodType)=>z.toJSONSchema(v,{io:"input"});
-const direct=z.strictObject({room,name:address,text:z.string().trim().min(1).max(8000)});
+const direct=z.strictObject({room,instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional(),name:address,text:z.string().trim().min(1).max(8000)});
 const instance=z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/);
 const memberModels=z.strictObject({room,instance_id:instance});
+const removeMember=z.strictObject({room,revision:z.number().int().positive(),instance_id:instance});
 const editMember=z.strictObject({room,instance_id:instance,profile_version:z.number().int().nonnegative(),revision:z.number().int().positive().optional(),
   original_model:z.string().min(1),original_effort:z.enum(effortLevels).nullable(),
   name:z.string().trim().min(1).max(24).optional(),position:shortText.optional(),current_work:shortText.optional(),
   groups:z.array(groupName).max(16).optional(),model:z.string().min(1).max(128).optional(),effort:z.enum(effortLevels).optional()});
-const editTeam=z.strictObject({room,revision:z.number().int().positive(),team_name:teamName.optional(),group_label:groupLabel.optional()});
+const editTeam=z.strictObject({room,revision:z.number().int().positive(),team_name:teamName.optional(),group_label:groupLabel.optional(),groups:teamInput.shape.groups});
 const appOnly={ui:{visibility:["app"]}};
 const finish=z.strictObject({
   room, expected_head_seq:z.number().int().positive().describe("全体验收后协调者最新的无收件人 done 序号。")
@@ -44,13 +45,14 @@ const recovery=z.strictObject({
 });
 const tools=[
  {name:"member_models",description:"只读查询本工作端可选模型及思考强度。",inputSchema:schema(memberModels),annotations:{readOnlyHint:true,openWorldHint:false},_meta:appOnly},
+ {name:"remove_member",description:"仅从当前团队移出一个实例，保留团队、工作目录和历史。",inputSchema:schema(removeMember),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false},_meta:appOnly},
  {name:"edit_member",description:"保存成员资料及下一轮模型设置。不发消息或启动成员。",inputSchema:schema(editMember),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:appOnly},
- {name:"edit_team",description:"修改当前团队名及协作分类的称呼。",inputSchema:schema(editTeam),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:appOnly},
+ {name:"edit_team",description:"一次保存团队名、分类称呼和完整分组，不会派发任务。",inputSchema:schema(editTeam),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:appOnly},
  {name:"team_context",description:"仅用于 UserPromptSubmit 的只读团队提醒，不传入用户消息。",inputSchema:schema(z.strictObject({session_id:z.string().min(1).max(144)})),
   annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"team_board",title:"蜂群 · 团队看板",description:"打开本对话的团队侧栏。要直接看关系图时传 view=network。无需 room，不创建或派发成员。",
   inputSchema:schema(teamBoardInput),annotations:{readOnlyHint:true,openWorldHint:false},_meta:teamMeta},
- {name:"team_mode",title:"持续团队",description:"同一对话每轮工作先用 status 找回原班成员。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，organize 用 group_label、groups 选择适合本任务的分类名称，设置 positions、current_work。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
+ {name:"team_mode",title:"持续团队",description:"同一对话每轮工作先用 status 找回原班成员。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"finish_swarm",description:"仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。",inputSchema:schema(finish),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
  {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
@@ -134,9 +136,17 @@ export class NativePanel{
      responsibility:info.get(m.instanceId)?.responsibility,
      task:authBlocked(m)?AUTH_NOTICE:info.get(m.instanceId)?.task??r.plan?.tasks?.[m.logicalName]??fallback??(m.role==="coordinator"?r.title:"等待分工"),status:m.phase==="KILLED"?"retired":m.lastErrorCode?"blocked":m.runState==="working"?"active":"standby",lastRead:m.lastReadSeq,phase:m.runState,wake:m.wakeMode,workspace:m.workspaceMode};
    });
+   const endpoints=new Map(raw.map(m=>[m.instanceId,m]));
    const posts=this.store.queryMessages({swarmId:id,since:after,limit:60,includeBriefBodies:true}).map(p=>({
      seq:p.seq,ts:p.createdAtMs,body:p.kind==="brief"?visibleBrief(p.fullBriefText||p.bodyText):p.bodyText,sender:names.get(p.senderInstanceId)??p.senderName,kind:p.kind,channel:p.channel,
-     to:p.mentions.length?p.mentions.map(x=>names.get(x.targetInstanceId)??x.mentionToken.replace(/^@/,"")):p.bodyText.includes("@all")?["all"]:[]}));
+     sender_id:p.senderInstanceId,target_ids:p.mentions.map(x=>x.targetInstanceId),
+     broadcast:p.mentions.some(x=>x.mentionToken==="@all"),
+     direct_ids:p.mentions.flatMap(x=>{
+       const target=endpoints.get(x.targetInstanceId);
+       // Group-prefix and channel broadcasts are feed events, not private routes.
+       return target&&matchesMember(target,x.mentionToken.slice(1))?[x.targetInstanceId]:[];
+     }),
+     to:p.mentions.flatMap(x=>names.get(x.targetInstanceId)??[])}));
    return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,team,...workerCount(raw),profile_editor:true,archived:id!==this.active||r.status!=="ACTIVE"};
  }
  private requireLivePanel(id:string){
@@ -154,6 +164,11 @@ export class NativePanel{
      const models=await this.lifecycle.memberModels();
      this.requireLivePanel(p.room);
      return result({models});
+   }
+   if(name==="remove_member"){
+     const p=removeMember.parse(raw);this.requireLivePanel(p.room);
+     const next=await this.lifecycle.changeTeam(p.room,{...p,action:"remove"});
+     return result({removed:p.instance_id,revision:next.revision,workspace_removed:false});
    }
    if(name==="edit_team"){
      const p=editTeam.parse(raw);this.requireLivePanel(p.room);
@@ -185,7 +200,7 @@ export class NativePanel{
      // Never inject board text, names, or model output into developer context.
      return result({hookSpecificOutput:{hookEventName:"UserPromptSubmit",
        additionalContext:paused?"当前对话有一支已暂停的蜂群团队。保留原成员，除非用户要求继续，不派发任务。":
-       "仅对主会话生效。当前蜂群持续协作。每轮项目工作先读 team_mode status。明确下一步时预排队列；每位成员交付后立即核对、返修、交接或分配未完成项，无须等待其他人。回到总目标确认验收后才待命，已在队列的任务不重复派。纯问答、查看、暂停、禁止委派时不要派工。"}});
+       "仅对主会话生效。当前蜂群持续协作。每轮项目工作先读 team_mode status。大型工作按实际模块用 organize 分组，保留用户的分组和名称。明确下一步时预排队列；每位成员交付后立即核对、返修、交接或分配未完成项，无须等待其他人。回到总目标确认验收后才待命，已在队列的任务不重复派。纯问答、查看、暂停、禁止委派时不要派工。"}});
    }
    if(name==="team_board"){
      const {view}=teamBoardInput.parse(raw);
@@ -273,6 +288,8 @@ export class NativePanel{
      const d=direct.parse(raw);
      const v=this.viewed.get(d.room);
      if(d.room!==this.active||this.lastRoom!==this.active||!v||Date.now()-v.time>30000)throw Error("No live board for this room");
+     if(d.instance_id&&this.store.getActiveMemberByName(d.room,d.name)?.instanceId!==d.instance_id)
+       throw Error("TEAM_CHANGED: 原收件人已离队，请重新选择。");
      return result(await this.lifecycle.direct(d.room,d.name,d.text));
    }
    if(name==="panel_status"){
@@ -287,7 +304,14 @@ export class NativePanel{
    const a=structuredClone(arg) as Record<string,unknown>;
    const currentTeam=this.store.teamState(this.active);
    if(currentTeam&&!this.store.ownsTeam(this.active,this.bridge))throw Error("TEAM_SCOPE: 无法接管其他连接的团队。");
-   if(currentTeam&&name==="swarm"&&a.action==="kill")throw Error("TEAM_RETAINED: 团队模式保留成员，不能直接清空或移除。");
+   if(currentTeam&&name==="swarm"&&a.action==="kill"){
+     if(a.cascade||a.force||a.all||a.all_workers||a.names||typeof a.name!=="string"||
+        Object.keys(a).some(k=>!["action","name","cascade","all_workers","force"].includes(k)))
+       throw Error("TEAM_MEMBER: 只支持精确点名单独移出一人，不能级联或清空团队。");
+     const m=this.lifecycle.teams.removalTarget(this.active,{action:"remove",room:this.active,
+       revision:currentTeam.revision,member:address.parse(a.name)});
+     a.name=m.logicalName;a.cascade=false;
+   }
    if(currentTeam?.paused&&name==="swarm"&&a.action==="add")throw Error("团队已暂停。");
    if(name==="swarm"&&a.action==="add"){
      const roster=this.store.listMembers(this.active,{includeKilled:false});

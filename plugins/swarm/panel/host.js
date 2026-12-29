@@ -6,7 +6,7 @@
   const pending = new Map();
   const ready = Promise.withResolvers();
   const state = {room:"", members:[], posts:[], title:"", project:"", archived:false, last:0};
-  let next=0, mode="inline", closed=false, label="", route="", version=0, lastChange="", lastSeen=0;
+  let next=0, mode="inline", closed=false, label="", route="", recipient="", version=0, lastChange="", lastSeen=0;
   let rosterKey="",viewKey="";
   let shareView=false, lastView="", loaded=false;
   function reportView() {
@@ -15,7 +15,7 @@
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
     const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:document.querySelectorAll(".msg-av.bee img,#sw-team .tm-bee").length,sidebarButton:get("codex-expand")?.textContent.trim(),tab:active.dataset.tab,mode,
-      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"planar",graphBuild:"0.2.0-beta.7",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-web"),
+      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"orbit",graphBuild:"0.2.0-beta.8",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-links"),groupCount:state.team?.groups?.length||0,graphGroups:document.querySelectorAll("#sw-comb .sc-group").length,filtered:!!window.SwarmScope.name,
       graphBees:document.querySelectorAll("#sw-comb .sc-cell .sp-bee").length,graphControls:document.querySelectorAll("#sw-comb input,#sw-comb .sc-transport").length,combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
       teamBees:document.querySelectorAll("#sw-team .tm-person img.tm-bee").length,effortRow:!!document.querySelector(".tm-effort")?.offsetHeight,effortCount:document.querySelectorAll(".tm-effort").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
@@ -78,7 +78,7 @@
     if(!state.room)state.room=d.room;
     if(d.after===0&&state.last>0&&d.total<state.last){state.posts=[];state.last=0}
     if(d.after>state.last)throw Error("缺少较早的消息");
-    const identities=JSON.stringify(d.members.map(m=>[m.route,m.name]));
+    const identities=JSON.stringify(d.members.map(m=>[m.route,m.name,m.instance_id,m.status==="retired"]));
     if(rosterKey!==identities&&state.posts.length)
       state.posts=window.SwarmIdentity.project({members:d.members,posts:state.posts}).posts;
     rosterKey=identities;
@@ -95,6 +95,10 @@
     });
     window.SwarmTeam.render(d,send);
     state.members=d.members;state.title=d.title;state.project=d.project;state.archived=!!d.archived;
+    if(get("codex-person")?.open&&recipient&&!state.members.some(m=>m.instance_id===recipient&&m.status!=="retired")){
+      get("codex-body").readOnly=true;get("codex-send").disabled=true;
+      get("codex-error").textContent="原收件人已离队。无法发送，可先复制草稿。";
+    }
     const mark=JSON.stringify([state.members,state.title,state.last,state.archived,d.team?.revision]);
     if(mark!==lastChange){version++;lastChange=mark}
   }
@@ -116,7 +120,7 @@
       const seq=p.seq,agent=p.sender,text=String(p.body??""),ts=Number(p.ts);
       const time=Number.isFinite(ts)?new Date(ts).toISOString():"";
       const recipients=p.to||[];
-      const all=recipients.includes("all")||/(?:^|\s)@all\b/.test(text);
+      const all=recipients.includes("all")||!!p.broadcast;
       const mentions=Array.from(new Set(recipients.filter(x=>names.includes(x))));
       const channel=p.channel||"main";
       if(channel!=="main")channels.add(channel);
@@ -168,10 +172,10 @@
     if(!member)return;
     const box=get("codex-person");
     if(!box||box.open)return;
-    label=member.name;route=member.route;
+    label=member.name;route=member.route;recipient=member.instance_id;
     get("codex-name").textContent="@"+label;
     get("codex-model").textContent=window.SwarmEffort.model(member);
-    get("codex-body").value="";
+    get("codex-body").value="";get("codex-body").readOnly=false;get("codex-send").disabled=false;
     get("codex-error").textContent="";
     const history=get("codex-history");history.replaceChildren();
     if(state.editable&&member.status!=="retired"){
@@ -202,18 +206,21 @@
     get("codex-close").onclick=()=>get("codex-person").close();
     get("codex-form").addEventListener("submit",async e=>{
       e.preventDefault();
-      const text=get("codex-body").value.trim();if(!text||!label)return;
+      const text=get("codex-body").value.trim();if(!text)return;
+      if(state.archived||get("codex-form").hidden||recipient&&!state.members.some(m=>m.instance_id===recipient&&m.status!=="retired")){
+        get("codex-error").textContent="原收件人已离队，请重新选择。";return;
+      }
       const send=get("codex-send");send.disabled=true;
       try{
         if(label==="coordinator"){
           const ack=await rpc("ui/message",{role:"user",content:[{type:"text",text}]});
           if(ack?.isError)throw Error("主会话未接受该消息");
         }else{
-          const out=value(await rpc("tools/call",{name:"direct_message",arguments:{room:state.room,name:route,text}}));
+          const out=value(await rpc("tools/call",{name:"direct_message",arguments:{room:state.room,name:route,instance_id:recipient,text}}));
           if(!["steered","started"].includes(out.delivery))throw Error("无法确认送达");
         }
         get("codex-person").close();notice("已转交 @"+label);
-      }catch(e){get("codex-error").textContent=e.message}finally{send.disabled=false}
+      }catch(e){get("codex-error").textContent=e.message}finally{send.disabled=get("codex-body").readOnly}
     });
     theme({displayMode:mode});
   });

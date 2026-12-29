@@ -1290,6 +1290,7 @@ export class RosterManager {
       const swarm = this.deps.store.getSwarm(swarmId);
       if (!swarm) throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarmId}" does not exist.`, { swarmId });
 
+      if(this.deps.store.teamState(swarmId))throw Error("TEAM_SCOPE: 请在原团队按成员实例单独移出。");
       const rootTargets: MemberRecord[] = [];
       if (useAllWorkers) {
         if (caller.role === "worker") {
@@ -1489,6 +1490,42 @@ export class RosterManager {
         }))
       };
     });
+  }
+
+  // Team removal retires one identity. It never expands a prefix, touches
+  // descendants, cleans a workspace, or closes the room after the last worker.
+  public async removeTeamWorker(room:string,input:TeamInput,teams:TeamCoordinator){
+    const target=teams.removalTarget(room,input),id=target.instanceId;
+    return this.withRosterLock(room,()=>this.deps.wakeups.withMemberRpcLock(room,id,async()=>{
+      // Let the previous turn/start commit its turn id after releasing its lock.
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      const m=teams.removalTarget(room,input);
+      if(m.instanceId!==id||target.threadId!==m.threadId)throw Error("TEAM_CHANGED");
+      if(m.runState==="working"&&!m.activeTurnId)throw Error("TEAM_BUSY: 正在启动，暂未移出成员。");
+      const finish=teams.holdRemoval(m);
+      let committed=false;
+      try{
+        if(m.activeTurnId){
+          if(!m.threadId)throw Error("TEAM_BUSY: 未能定位当前任务，成员已保留。");
+          const stopped=this.deps.turnDriver.waitForTurnCompleted(room,id,4500);
+          void this.deps.appServer.request("turn/interrupt",{threadId:m.threadId,turnId:m.activeTurnId}).catch(()=>undefined);
+          if(!await stopped)throw Error("TEAM_BUSY: 尚未确认任务停止，成员已保留。");
+        }
+        const next=teams.commitRemoval(room,input,id);
+        committed=true;
+        this.deps.wakeups.cancel(room,id);
+        this.deps.turnDriver.cancelRetryTimer(room,id);
+        this.deps.wakeups.clearTurnStartDeliveredSeq(room,id);
+        this.deps.workerTransport.clearMemberMcpAllowlist(room,id);
+        if(m.threadId){
+          this.deps.workspaceOps.takeTurnFiles(m.threadId);
+          if(m.runState!=="stopped")void this.deps.appServer.request("thread/unsubscribe",{threadId:m.threadId}).catch(()=>undefined);
+        }
+        this.deps.emitMemberUpdated(this.deps.store.getMemberByInstanceId(room,id)!);
+        this.deps.wakeups.signal(room);
+        return next;
+      }finally{finish(committed)}
+    }));
   }
 
   public async closeTeam(swarmId:string, input:TeamInput, teams:TeamCoordinator) {

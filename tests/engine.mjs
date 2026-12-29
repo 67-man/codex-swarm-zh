@@ -782,3 +782,90 @@ test("a team never overrides an auth failure or runs dependent work through it",
  await act("pause");await act("resume");await wait(20);
  assert.equal(calls.length,1);assert.equal(get().lastErrorCode,"unauthorized");
 });
+
+test("the panel saves all groups once, validates the whole draft and rejects stale edits",async t=>{
+ const {rpc,read,first,get,history,calls}=await boardTeam(t);
+ const groups=[{name:"客户端",members:["member1","member2"]},{name:"验证",members:["member2","member3"]}];
+ const request={room:sid,revision:first.team.revision,groups,group_label:"部门"};
+ const before=history().length;
+ for(const bad of [[groups[0],groups[0]],[groups[0],{name:"坏分组",members:["nobody"]}],[{name:"外部",members:["coordinator"]}]]){
+   await assert.rejects(rpc("edit_team",{...request,groups:bad}));
+   assert.equal((await read()).team.revision,first.team.revision);assert.deepEqual((await read()).team.groups,[]);
+ }
+ await rpc("edit_team",request);
+ assert.deepEqual((await read()).team.groups,groups);
+ await assert.rejects(rpc("edit_team",request),/TEAM_CHANGED/);
+ await rpc("edit_team",{room:sid,revision:(await read()).team.revision,team_name:"Ship"});
+ const snapshot=await read();
+ assert.deepEqual(snapshot.team.groups,groups);
+ await rpc("edit_team",{room:sid,revision:snapshot.team.revision,groups:[]});
+ assert.deepEqual((await read()).team.groups,[]);
+ assert.equal(history().length,before);assert(!calls.some(c=>c.method==="turn/start"));
+ assert.equal(get(3).phase,"RUNNING");
+});
+test("one exact target can leave through the team tool, legacy kill and profile without closing the room",async t=>{
+ const {panel,runner,read,rpc,get,act,store,edit,history,calls}=await boardTeam(t);
+ const ids=[1,2,3].map(i=>get(i).threadId),before=history().length;
+ await act("organize",{groups:[{name:"交互",members:["member1","member2"]},{name:"复核",members:["member2"]}]});
+ await edit(2,{name:"小雨"});
+ const prev=await read();
+ for(const bad of [{name:"coordinator"},{name:"member"},{all_workers:true},{names:["member1","member2"]},{name:"member2",cascade:true},{name:"member2",force:true}]){
+  assert.throws(()=>panel.prepare("swarm",{action:"kill",...bad}));
+ }
+ await assert.rejects(rpc("remove_member",{room:sid,instance_id:"coordinator#1",revision:prev.team.revision}),/TEAM_MEMBER/);
+ await assert.rejects(rpc("remove_member",{room:sid,instance_id:"member2#1",revision:prev.team.revision-1}),/TEAM_CHANGED/);
+ const legacy=parseSwarmToolInput(panel.prepare("swarm",{action:"kill",name:"小雨"}));
+ const out=await runner.handleSwarmTool(panel.caller(),legacy);
+ assert.deepEqual(out.killed.map(m=>m.instance_id),["member2#1"]);
+ assert.equal(out.killed[0].workspace_removed,false);
+ const after=await read();assert.equal(after.archived,false);assert.equal(after.worker_count,2);
+ assert.equal(after.team.revision,prev.team.revision+1);
+ assert.deepEqual(after.team.groups,[{name:"交互",members:["member1"]}]);
+ assert.deepEqual(after.team.roster.slice(1).map(m=>m.thread_id),[ids[0],ids[2]]);
+ await assert.rejects(rpc("direct_message",{room:sid,name:"member2",instance_id:"member2#1",text:"old"}),/TEAM_CHANGED/);
+ assert.equal(get(2).threadId,ids[1]);assert.equal(get(2).phase,"KILLED");
+ assert.equal(history().length,before);assert(!calls.some(c=>c.method==="turn/start"));
+ const removal={room:sid,revision:after.team.revision,instance_id:"member1#1"};
+ const two=await Promise.allSettled([rpc("remove_member",removal),rpc("remove_member",removal)]);
+ assert.equal(two.filter(r=>r.status==="fulfilled").length,1);
+ const last=await read();assert.equal(last.worker_count,1);
+ const done=await rpc("team_mode",{action:"remove",room:sid,revision:last.team.revision,member:"member3"});
+ assert.equal(done.worker_count,0);assert.equal(done.enabled,true);assert.equal(done.room,sid);
+ assert.equal(store.getSwarm(sid).status,"ACTIVE");assert.equal(history().length,before);
+ assert.equal((await read()).members.filter(m=>m.status==="retired").length,3);
+});
+test("interrupt exactly one active turn, hold dependents for review and let the peer finish normally",async t=>{
+ const {runner,rpc,get,team,history,finish,mock,act,postResult}=await boardTeam(t);
+ await act("assign",{tasks:[{member:"member1",text:"first"},{member:"member2",text:"second",after:[1]},{member:"member3",text:"third"}]});
+ await waitFor(()=>get(1).activeTurnId&&get(3).activeTurnId);
+ const other=get(3),from=get(1),head=history().length;
+ const real=mock.request,stops=[];
+ mock.request=async(m,p)=>{
+   if(m==="turn/interrupt"){stops.push(p);await finish(1,"interrupted",null,"",from.activeTurnId);return {}}
+   return real(m,p);
+ };
+ const retired=await rpc("remove_member",{room:sid,instance_id:from.instanceId,revision:team().revision});
+ assert.equal(retired.removed,from.instanceId);
+ assert.deepEqual(stops,[{threadId:from.threadId,turnId:from.activeTurnId}]);
+ assert.equal(history().length,head);assert.equal(get(1).phase,"KILLED");
+ assert.equal(get(3).activeTurnId,other.activeTurnId);assert.equal(get(3).threadId,other.threadId);
+ const held=team().tasks.find(j=>j.owner==="member2");
+ assert.equal(held.state,"review");assert.deepEqual(held.removed_dependencies,[1]);assert.equal(team().handoffs.length,0);
+ assert.equal(get(2).activeTurnId,null);await postResult(3);
+ assert.equal(team().completed,1);
+ await act("resolve",{job:held.id,outcome:"retry"});await postResult(2);
+ assert.equal(team().completed,2);assert.equal(team().tasks.length,0);
+});
+test("unconfirmed interruption, stale instance and foreign room cannot drop a member",async t=>{
+ const {runner,rpc,team,act,get}=await boardTeam(t);
+ await act("assign",{tasks:[{member:"member1",text:"hold"}]});
+ await waitFor(()=>get(1).activeTurnId);
+ const rev=team().revision;
+ runner.turnDriver.waitForTurnCompleted=async()=>false;
+ await assert.rejects(act("remove",{member:"member1"}),/TEAM_BUSY/);
+ await assert.rejects(act("remove",{member:"member2",instance_id:"member3#1"}),/TEAM_MEMBER/);
+ await assert.rejects(act("remove",{instance_id:"member1#2"}),/TEAM_MEMBER/);
+ await assert.rejects(rpc("remove_member",{room:"77777777-3333-4444-bbbb-222222222221",instance_id:"member1#1",revision:rev}));
+ assert.equal(team().roster.length,4);assert.equal(team().revision,rev);
+ assert.equal(get(1).phase,"RUNNING");
+});
