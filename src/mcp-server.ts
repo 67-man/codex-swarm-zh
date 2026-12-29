@@ -217,7 +217,7 @@ export async function startSwarmMcpServer(
         case "ping":
           send({ id, result: {} });
           break;
-        case "resources/list":send({id,result:{resources:[panel.resource]}});break;
+        case "resources/list":send({id,result:{resources:[panel.resource,panel.teamResource]}});break;
         case "resources/templates/list":send({id,result:{resourceTemplates:[]}});break;
         case "resources/read":send({id,result:panel.resourceRead(params.uri)});break;
         case "tools/list":
@@ -231,7 +231,9 @@ export async function startSwarmMcpServer(
           const controller = new AbortController();
           calls.set(id, controller);
           try {
-            const progressToken = (params._meta as { progressToken?: unknown } | undefined)?.progressToken;
+            const context=params._meta as {progressToken?:unknown;threadId?:unknown}|undefined;
+            if(params.name!=="team_context")panel.bindHost(context?.threadId);
+            const progressToken = context?.progressToken;
             let progressStep = 0;
             const special=await panel.special(params.name,params.arguments??{});
             if(special){send({id,result:special});break;}
@@ -278,6 +280,7 @@ export async function startSwarmMcpServer(
       try { store.checkpoint(); } catch {}
       await lifecycle.shutdown().catch(() => undefined);
       await appServer.close().catch(() => undefined);
+      try { store.releaseTeams(bridgeSessionId); } catch {}
       try { store.close(); } catch {}
     })();
     return closePromise;

@@ -32,6 +32,7 @@ import type {
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
+import { newTeam, type TeamState } from "../shared/team.js";
 import { normalizeRepoRelativePath } from "../shared/paths.js";
 
 type ChannelActor = {
@@ -73,6 +74,16 @@ CREATE TABLE IF NOT EXISTS swarms (
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS swarm_teams (
+  swarm_id TEXT PRIMARY KEY REFERENCES swarms(swarm_id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
+  owner_bridge TEXT,
+  owner_pid INTEGER,
+  state_json TEXT NOT NULL,
+  closed INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_team_thread ON swarm_teams(thread_id) WHERE closed=0;
 
 CREATE TABLE IF NOT EXISTS members (
   swarm_id TEXT NOT NULL,
@@ -466,6 +477,102 @@ export class SwarmStore {
     return row ? rowToSwarm(row) : null;
   }
 
+  public teamState(id: string): TeamState | null {
+    const row = this.db.prepare("SELECT state_json FROM swarm_teams WHERE swarm_id=?").get(id);
+    return row ? JSON.parse(String(row.state_json)) as TeamState : null;
+  }
+
+  public teamForThread(thread: string): SwarmRecord | null {
+    const row = this.db.prepare(`SELECT s.* FROM swarms s JOIN swarm_teams t ON t.swarm_id=s.swarm_id
+      WHERE t.thread_id=? AND s.coordinator_thread_id=? AND t.closed=0 AND s.status='ACTIVE'`).get(thread,thread);
+    return row ? rowToSwarm(row) : null;
+  }
+
+  public ownsTeam(id: string, bridge: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM swarm_teams WHERE swarm_id=? AND closed=0 AND owner_bridge=?").get(id,bridge);
+  }
+
+  public claimTeam(id: string, thread: string, bridge: string, create = false): TeamState {
+    return this.tx(() => {
+      const room = this.requireSwarm(id);
+      if (!thread || room.coordinatorThreadId !== thread || room.status !== "ACTIVE")
+        throw Error("TEAM_SCOPE: 只允许当前对话接续自己的活动团队。");
+      const row = this.db.prepare("SELECT * FROM swarm_teams WHERE swarm_id=? AND closed=0").get(id);
+      if (!row) {
+        if (!create || this.teamForThread(thread)) throw Error("TEAM_CONFLICT: 请先查看当前对话的团队。");
+        const state = newTeam();
+        this.db.prepare("INSERT INTO swarm_teams(swarm_id,thread_id,owner_bridge,owner_pid,state_json) VALUES(?,?,?,?,?)")
+          .run(id,thread,bridge,process.pid,JSON.stringify(state));
+        return state;
+      }
+      if (row.thread_id !== thread) throw Error("TEAM_SCOPE");
+      const team = JSON.parse(String(row.state_json)) as TeamState;
+      if (row.owner_bridge === bridge) return team;
+      if (row.owner_pid) {
+        // Signal 0 probes existence only. Never steal a live coordinator's workers.
+        let alive = true;
+        try { process.kill(Number(row.owner_pid), 0); }
+        catch (err) { alive = (err as NodeJS.ErrnoException).code !== "ESRCH"; }
+        if (alive) throw Error("TEAM_BUSY: 原协调服务仍在线，不能重复接管。");
+      }
+      // A new app-server has no loaded threads. Resume lazily with the original
+      // thread ID only. Never replay an interrupted write after a service restart.
+      const now = Date.now();
+      for (const m of this.listMembers(id,{includeKilled:false})) {
+        if (m.role === "coordinator") continue;
+        const interrupted = !!m.activeTurnId || m.runState === "working";
+        // Keep the read cursor intact. A pre-restart mention must never
+        // silently hitch a ride with the next assignment.
+        if(!m.lastErrorCode) this.db.prepare("UPDATE members SET wait_since=MAX(wait_since,?) WHERE swarm_id=? AND instance_id=?")
+          .run(room.headSeq,id,m.instanceId);
+        this.db.prepare(`UPDATE members SET run_state='stopped',active_turn_id=NULL,idle_since_ms=NULL,
+          last_error_code=?,last_error_message=?,updated_at_ms=? WHERE swarm_id=? AND instance_id=?`)
+          .run(m.lastErrorCode ?? (interrupted ? "teamInterrupted" : null),
+            m.lastErrorMessage ?? (interrupted ? "重连前有未确认的工作。先检查进度，再由主会话接续。" : null),
+            now,id,m.instanceId);
+      }
+      for (const j of team.jobs) if (j.state === "running") j.state = "review";
+      if (team.jobs.some(j => j.state === "review" || j.state === "queued")) team.paused = true;
+      team.revision++;
+      this.db.prepare("UPDATE members SET run_state='working',active_turn_id=NULL,updated_at_ms=? WHERE swarm_id=? AND role='coordinator'").run(now,id);
+      this.db.prepare("UPDATE swarms SET bridge_session_id=?,updated_at_ms=? WHERE swarm_id=?").run(bridge,now,id);
+      this.db.prepare("UPDATE swarm_teams SET owner_bridge=?,owner_pid=?,state_json=? WHERE swarm_id=?")
+        .run(bridge,process.pid,JSON.stringify(team),id);
+      return team;
+    });
+  }
+
+  public releaseTeams(bridge: string): void {
+    this.db.prepare("UPDATE swarm_teams SET owner_bridge=NULL,owner_pid=NULL WHERE owner_bridge=? AND closed=0").run(bridge);
+  }
+
+  public changeTeam(id: string, bridge: string, expected: number | undefined,
+    update: (team: TeamState, append: (input: MessageInput) => BoardMessageRecord,
+      clearInterruption:(instanceId:string)=>void) => void): TeamState {
+    return this.tx(() => {
+      const team = this.teamState(id);
+      if (!team || this.requireSwarm(id).status !== "ACTIVE" || !this.ownsTeam(id,bridge)) throw Error("TEAM_SCOPE: 团队不属于本会话。");
+      if (expected !== undefined && team.revision !== expected) throw Error("TEAM_CHANGED: 先查 status，核对最新分工，避免重复派工。");
+      update(team, input => {
+        if (input.swarmId !== id) throw Error("TEAM_SCOPE");
+        return this.insertMessageRow(input);
+      }, instance => {
+        this.db.prepare(`UPDATE members SET last_error_code=NULL,last_error_message=NULL
+          WHERE swarm_id=? AND instance_id=? AND active_turn_id IS NULL AND last_error_code='teamInterrupted'`).run(id,instance);
+      });
+      team.revision++;
+      if (team.closedAt) {
+        this.setSwarmStatus(id,"ARCHIVED",team.closedAt);
+        this.db.prepare("UPDATE members SET run_state='stopped',idle_since_ms=NULL,updated_at_ms=? WHERE swarm_id=? AND phase='RUNNING'")
+          .run(team.closedAt,id);
+        this.clearMonitorAlertsForSwarm(id,team.closedAt);
+      }
+      this.db.prepare("UPDATE swarm_teams SET state_json=?,closed=? WHERE swarm_id=?")
+        .run(JSON.stringify(team),team.closedAt ? 1 : 0,id);
+      return team;
+    });
+  }
+
   public findActiveSwarmByCwd(cwd: string): SwarmRecord | null {
     const row = this.db.prepare(
       "SELECT * FROM swarms WHERE status='ACTIVE' AND cwd=? ORDER BY updated_at_ms DESC LIMIT 1"
@@ -563,6 +670,7 @@ export class SwarmStore {
   ): MemberRecord[] {
     return this.tx(() => {
       const room = this.requireSwarm(swarmId);
+      if (this.teamState(swarmId)) throw Error("TEAM_RETAINED: 团队模式保留原班成员，明确关闭时请用 team_mode 的 close。");
       if (room.status !== "ACTIVE" || room.headSeq !== expectedHead) {
         throw new Error("房间状态或最新序号已变化。重新读取消息和状态后再判断。");
       }
@@ -596,7 +704,7 @@ export class SwarmStore {
 
   public deleteSwarm(swarmId: string): void {
     this.tx(() => {
-      for (const table of ["monitor_alerts", "message_mentions", "messages", "channel_events", "channels", "members", "swarms"]) {
+      for (const table of ["swarm_teams", "monitor_alerts", "message_mentions", "messages", "channel_events", "channels", "members", "swarms"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE swarm_id=?`).run(swarmId);
       }
     });

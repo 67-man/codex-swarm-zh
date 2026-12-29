@@ -48,6 +48,7 @@ import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
 import { pinnedMessages } from "./board-engine.js";
 import { isTerminalReviewConfirmation } from "./deterministic-monitor.js";
+import type {TeamInput,TeamCoordinator} from "./team-coordinator.js";
 import type { WakeupScheduler } from "./wakeup-scheduler.js";
 import {
   buildWorkerAssignmentHeader,
@@ -104,6 +105,7 @@ function readTopLevelCodexConfigModel(codexHome?: string): {
 }
 
 export interface RosterManagerDeps {
+  onRosterChanged?: (room:string,briefs:Map<string,string>)=>void;
   store: SwarmStore;
   appServer: IAppServerClient;
   workspaces: IWorkspaceManager;
@@ -151,6 +153,8 @@ export class RosterManager {
   }
 
   public toMemberStatusView(m: MemberRecord, includeWakeDetails: boolean, web = false): SwarmMemberStatusView {
+    const retained = m.role==="worker" && !m.lastErrorCode && m.runState==="stopped"
+      ? this.deps.store.teamState(m.swarmId) : null;
     const view: SwarmMemberStatusView = {
       instance_id: m.instanceId,
       name: m.logicalName,
@@ -160,7 +164,8 @@ export class RosterManager {
       model: m.model,
       model_provider: m.modelProvider,
       effort: m.effort,
-      state: m.phase === "KILLED" ? "killed" : authBlocked(m) && m.runState!=="working" ? "stopped" : m.runState,
+      state: m.phase === "KILLED" ? "killed" : authBlocked(m) && m.runState!=="working" ? "stopped" :
+        retained && !retained.closedAt ? "waiting" : m.runState,
       sandbox: m.sandboxMode,
       workspace_mode: m.workspaceMode,
       workspace_path: m.workspacePath,
@@ -368,7 +373,7 @@ export class RosterManager {
     if (!swarm) {
       const cwdSwarm = this.deps.store.findActiveSwarmByCwd(canonCwd);
       if (
-        cwdSwarm &&
+        cwdSwarm && !this.deps.store.teamState(cwdSwarm.swarmId) &&
         !(
           caller.codexThreadId &&
           cwdSwarm.coordinatorThreadId &&
@@ -890,6 +895,9 @@ export class RosterManager {
         this.coordThreadLookups.delete(swarm.swarmId);
       }
 
+      this.deps.onRosterChanged?.(swarm.swarmId,new Map(workspaceAndThreads.flatMap(r=>r.status==="fulfilled"
+        ? [[r.value.member.instanceId,r.value.item.briefText.split("\n[任务]\n").at(-1)!.trim()] as const] : [])));
+      const team = this.deps.store.teamState(swarm.swarmId);
       const prepared = workspaceAndThreads.flatMap((result) => {
         if (result.status === "rejected") return [];
         const { item, member, threadId } = result.value;
@@ -957,7 +965,8 @@ export class RosterManager {
             ...skillInputs,
             {
               type: "text",
-              text: `${assignmentHeader}\n\n${item.briefText}`,
+              text: [assignmentHeader,team ? "团队固定名字："+team.names[item.member.instanceId]+"。使用 @"+item.member.logicalName+
+                " 收发消息，保持此身份和原线程。当前职责："+team.roles[item.member.instanceId] : "",item.briefText].filter(Boolean).join("\n\n"),
               text_elements: []
             }
           ];
@@ -1457,6 +1466,19 @@ export class RosterManager {
           merged_commit_sha: m.mergedCommitSha
         }))
       };
+    });
+  }
+
+  public async closeTeam(swarmId:string, input:TeamInput, teams:TeamCoordinator) {
+    return this.withRosterLock(swarmId,async()=>{
+      const workers=this.deps.store.listMembers(swarmId,{includeKilled:false}).filter(m=>m.role==="worker");
+      if(workers.some(m=>this.deps.turnDriver.hasPendingTurn(swarmId,m.instanceId)))
+        throw Error("TEAM_BUSY: 等待成员的最后状态回传。");
+      const result=teams.change(swarmId,input);
+      for(const m of workers){
+        if(m.threadId && m.runState!=="stopped") await this.deps.appServer.request("thread/unsubscribe",{threadId:m.threadId}).catch(()=>undefined);
+      }
+      return result;
     });
   }
 

@@ -113,6 +113,7 @@ const STATIC_WORKER_DEVELOPER_INSTRUCTIONS = [
   `8. Never change, relax, or rewrite failing assertions to force a pass—file a concrete review defect to the owning @author instead.`,
   `9. When woken by a review defect from a peer reviewer, fix the issue, re-verify, and reply directly to @<reviewer> citing #seq—never bypass straight to @<parent> [done].`,
   `10. Use kind:"blocker" or "question" only when genuinely blocked. Close resolved blockers with a done post citing #seq. A done post is an individual handoff, never the end of the team. Honor pause or stop instructions. Do not attempt to fix authentication, quota or permission issues yourself.`,
+  `11. For a [团队任务 T...] assignment use its board #sequence in your final done message to @coordinator, with evidence. Keep your name, role and thread across turns. On a handoff, read referenced results, coordinate directly with existing peers, and report actual blockers. The queue automatically delivers unlocked steps. Never manufacture follow-up work or duplicate a teammate's task.`,
   `</swarm_worker>`
 ].join("\n");
 

@@ -14,6 +14,7 @@
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
     const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:document.querySelectorAll(".msg-av.bee img").length,tab:active.dataset.tab,mode,
+      teamMode:!!state.team?.enabled,teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
       effortRow:!!document.getElementById("swarm-efforts")?.offsetHeight,effortCount:document.querySelectorAll("#swarm-efforts b").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
     const str=JSON.stringify(data); if(str===lastView)return;
@@ -59,6 +60,11 @@
     }
   }
   function update(d) {
+    const send=async text=>{
+      const ack=await rpc("ui/message",{role:"user",content:[{type:"text",text}]});
+      if(ack?.isError)throw Error("未发送");
+    };
+    if(d.empty){state.title=d.title;state.archived=true;window.SwarmTeam.render(d,send);return}
     if(!d.room||!Array.isArray(d.members)||!Array.isArray(d.posts))throw Error("缺少蜂群数据");
     if(state.room && d.room!==state.room) throw Error("当前面板属于另一个蜂群");
     if(!state.room){state.room=d.room;host.conversationId=d.room}
@@ -66,8 +72,9 @@
     if(d.after>state.last)throw Error("缺少较早的消息");
     for(const post of d.posts)if(post.seq>state.last){state.posts.push(post);state.last=post.seq}
     window.SwarmEffort.render(d.members);
+    state.team=d.team;window.SwarmTeam.render(d,send);
     state.members=d.members;state.title=d.title;state.project=d.project;state.archived=!!d.archived;
-    const mark=JSON.stringify([state.members,state.title,state.last,state.archived]);
+    const mark=JSON.stringify([state.members,state.title,state.last,state.archived,d.team?.revision]);
     if(mark!==lastChange){version++;lastChange=mark}
   }
   async function sync(){
@@ -124,7 +131,7 @@
     if(u.pathname==="/narrator_bootstrap.js")return {ok:true,text:async()=>""};
     if(u.pathname!=="/api/swarm")return {ok:false,status:404};
     await ready.promise;
-    if(!state.archived)await sync();
+    if(state.room)await sync();
     if(!loaded){loaded=true;document.addEventListener("click",()=>setTimeout(reportView,180));}
     requestAnimationFrame(()=>requestAnimationFrame(reportView));
     const d=u.searchParams.get("etag")===String(version)?
@@ -141,11 +148,12 @@
     const box=get("codex-person");
     if(!box||box.open)return;
     label=member.name;
-    get("codex-name").textContent="@"+label;
+    get("codex-name").textContent=(member.display_name?member.display_name+"  ":"")+"@"+label;
     get("codex-model").textContent=window.SwarmEffort.model(member);
     get("codex-body").value="";
     get("codex-error").textContent="";
     const history=get("codex-history");history.replaceChildren();
+    if(member.display_name){const task=document.createElement("p");task.textContent=member.task;history.append(task)}
     for(const p of state.posts.filter(p=>p.sender===label||p.to?.includes(label)||p.to?.includes("all")).slice(-80)){
       const row=document.createElement("div"),who=document.createElement("strong"),body=document.createElement("div");
       who.textContent=p.sender+"  #"+p.seq;body.textContent=p.body;

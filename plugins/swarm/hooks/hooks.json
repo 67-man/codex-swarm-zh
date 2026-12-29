@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "swarm",
+            "tool": "team_context",
+            "input": { "session_id": "${session_id}" },
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -47,6 +47,7 @@ import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { readBoard } from "./board-engine.js";
 import { RosterManager } from "./roster-manager.js";
 import { TurnDriver } from "./turn-driver.js";
+import { TeamCoordinator, type TeamInput } from "./team-coordinator.js";
 import { WakeupScheduler } from "./wakeup-scheduler.js";
 import { WorkerTransport } from "./worker-transport.js";
 import { WorkspaceOps } from "./workspace-ops.js";
@@ -98,6 +99,7 @@ export class LifecycleManager implements ILifecycleManager {
   private readonly wakeups: WakeupScheduler;
   private readonly turnDriver: TurnDriver;
   private readonly roster: RosterManager;
+  public readonly teams: TeamCoordinator;
   private readonly idleScanTimer: NodeJS.Timeout;
   private readonly unsubNotifications: () => void;
   private readonly unsubExit: () => void;
@@ -164,6 +166,7 @@ export class LifecycleManager implements ILifecycleManager {
     const m=this.store.resolveMemberRef(swarmId,name);
     if(!swarm||swarm.status!=="ACTIVE"||!m||m.role!=="worker"||m.phase!=="RUNNING"||!m.threadId)throw Error("No live worker by that name.");
     if(authBlocked(m))throw authError();
+    if(this.store.teamState(swarmId)?.paused)throw Error("团队已暂停。继续团队后再发送工作指令。");
     const input:[{type:"text",text:string,text_elements:[]}]=[{type:"text",text:"[Direct user instruction. Do not repeat private text on the board.] "+text,text_elements:[]}];
     if(m.activeTurnId){
       await this.directClient.request("turn/steer",{threadId:m.threadId,expectedTurnId:m.activeTurnId,input});
@@ -190,8 +193,16 @@ export class LifecycleManager implements ILifecycleManager {
     return this.roster.completeSwarm(room, expectedHead);
   }
 
+  public async changeTeam(room:string, input:TeamInput) {
+    if (input.action==="close") return this.roster.closeTeam(room,input,this.teams);
+    return this.teams.change(room,input);
+  }
+
   private nextStep(room: string): string {
     if (this.store.getSwarm(room)?.status !== "ACTIVE") return "历史房间只读。";
+    const team=this.store.teamState(room);
+    if(team?.paused)return "团队已暂停，保留原成员。用户要求继续时检查 team_mode 状态再接续。";
+    if(team?.jobs.some(j=>j.state==="review"))return "有待核对项。用 team_mode 的 status 读取任务与回帖，先确认实际进度，再安排复验或返修。";
     const workers = this.store.listMembers(room, {includeKilled: false}).filter(m => m.role === "worker");
     const busy = workers.filter(m => m.runState === "working" || m.activeTurnId || this.wakeups.hasPendingWork(room, m.instanceId));
     const blocked = workers.filter(m => m.lastErrorCode && !busy.includes(m));
@@ -199,7 +210,8 @@ export class LifecycleManager implements ILifecycleManager {
     const hints: string[] = [];
     if (blocked.length) hints.push(names(blocked) + " 有错误。保留原线程并检查原因，不要盲目重试。");
     if (busy.length) hints.push(names(busy) + " 仍在工作或已排队。处理可并行的步骤，再用 swarm_wait 接收结果。");
-    else hints.push("检查回帖、产物和总目标。还有缺口就用 post_message 点名原成员修正、复验，无须等用户催促。已验收则待命，不空转。");
+    else hints.push(team?"检查团队任务及回帖。有后续工作用 team_mode 的 assign 让原成员接手，按组或个人分配。已验收则留队待命。":
+      "检查回帖、产物和总目标。还有缺口就用 post_message 点名原成员修正、复验，无须等用户催促。已验收则待命，不空转。");
     return hints.join("");
   }
   public constructor(deps: LifecycleManagerDeps) {
@@ -239,7 +251,9 @@ export class LifecycleManager implements ILifecycleManager {
         }
       }
     );
+    this.teams = new TeamCoordinator(this.store,this.wakeups,deps.onSwarmActivated);
     this.turnDriver = new TurnDriver({
+      onPark: (m,ok,pending)=>this.teams.onPark(m,ok,pending),
       store: this.store,
       appServer: deps.appServer,
       router: this.router,
@@ -255,6 +269,7 @@ export class LifecycleManager implements ILifecycleManager {
       transientRetryDelayMs: deps.transientRetryDelayMs
     });
     this.roster = new RosterManager({
+      onRosterChanged: (id,briefs)=>this.teams.syncRoster(id,briefs),
       store: this.store,
       appServer: deps.appServer,
       workspaces: deps.workspaces,
@@ -421,7 +436,10 @@ export class LifecycleManager implements ILifecycleManager {
         result=status;break;
       }
       case "models": result = await this.roster.handleModels(caller, input.all ?? false); break;
-      case "title": result = await this.roster.handleTitle(caller, input); break;
+      case "title":
+        result = await this.roster.handleTitle(caller, input);
+        if(input.plan?.tasks) this.teams.updateDuties(result.swarm_id,input.plan.tasks);
+        break;
       case "channel": result = await this.roster.handleChannel(caller, input); break;
       case "add": result = await this.roster.handleAdd(caller, input); break;
       case "model": result = await this.roster.handleModel(caller, input); break;
@@ -545,6 +563,8 @@ export class LifecycleManager implements ILifecycleManager {
   }
 
   private emitMemberUpdated(member: MemberRecord): void {
+    if (member.role==="worker" && member.lastErrorCode && !member.activeTurnId && member.runState!=="working")
+      this.teams.onPark(member,false,false);
     this.emitSse({
       type: "member_updated",
       swarmId: member.swarmId,

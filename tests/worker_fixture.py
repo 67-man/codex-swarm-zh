@@ -19,7 +19,8 @@ class Local(http.server.BaseHTTPRequestHandler):
             Local.verifier_started.set()
             assert Local.allow_verifier.wait(15)
         tools=[x['name'] for x in body.get('tools',[]) if 'name' in x and ('post_message' in x['name'] or 'swarm' in x['name'])]
-        acted=bool(body.get('input')) and body['input'][-1].get('type')=='function_call_output'
+        start=max(i for i,item in enumerate(body['input']) if item.get("role")=="user")
+        acted=any(item.get("type")=="function_call_output" for item in body["input"][start+1:])
         Local.calls.append((who,tools,acted))
         if not acted:
             item=dict(type="function_call",id="fc"+uid,call_id="call"+uid,name="post_message",arguments=json.dumps(dict(kind="done",text=("@alpha check my findings" if who=="verifier" else who+" fixture ready"))))

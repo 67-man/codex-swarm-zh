@@ -177,6 +177,12 @@ export class WakeupScheduler {
   private readonly rescheduleAfterFlight = new Set<string>();
   private readonly steeredSeqs = new Map<string, Set<number>>();
   private readonly turnStartDeliveredSeq = new Map<string, number>();
+  // A very fast worker can post and finish before its turn/start RPC resolves.
+  // Track what was actually sent without advancing the persisted cursor on an RPC failure.
+  private readonly sentThrough = new Map<string, number>();
+  public inFlightSeq(room:string, id:string) {
+    return this.sentThrough.get(room+":"+id) ?? 0;
+  }
   private readonly memberRpcLocks = new Map<string, Promise<void>>();
   private readonly activeWriterRetries = new Map<string, number>();
   private shuttingDown = false;
@@ -365,7 +371,7 @@ export class WakeupScheduler {
     if (!member || member.role !== "worker" || member.phase !== "RUNNING") {
       return [];
     }
-    const sinceCursor = Math.max(member.waitSince, member.lastDeliveredSeq);
+    const sinceCursor = Math.max(member.waitSince, member.lastDeliveredSeq, this.inFlightSeq(swarmId,instanceId));
     const rawPending = this.store.getPendingWakeMessages({
       swarmId,
       instanceId,
@@ -419,6 +425,7 @@ export class WakeupScheduler {
     this.rescheduleAfterFlight.clear();
     this.steeredSeqs.clear();
     this.turnStartDeliveredSeq.clear();
+    this.sentThrough.clear();
     this.activeWriterRetries.clear();
     this.coordinatorWakeEmitter.emit("shutdown");
   }
@@ -672,6 +679,7 @@ export class WakeupScheduler {
 
   public schedule(swarmId: string, instanceId: string, overrideDelayMs?: number): void {
     if (this.shuttingDown || this.store.getSwarm(swarmId)?.status !== "ACTIVE") return;
+    if (this.store.teamState(swarmId)?.paused) return;
     if (authBlocked(this.store.getMemberByInstanceId(swarmId,instanceId))) return;
     const key = swarmId+":"+instanceId;
     if (this.inFlightWakeups.has(key)) {
@@ -700,7 +708,7 @@ export class WakeupScheduler {
   }
 
   private async executeWorkerWakeup(swarmId: string, instanceId: string): Promise<void> {
-    if (this.shuttingDown) return;
+    if (this.shuttingDown || this.store.teamState(swarmId)?.paused) return;
     const key = `${swarmId}:${instanceId}`;
     if (this.inFlightWakeups.has(key)) {
       this.rescheduleAfterFlight.add(key);
@@ -785,6 +793,7 @@ export class WakeupScheduler {
       );
 
       this.turnStartDeliveredSeq.set(key, sinceCursor);
+      this.sentThrough.set(key,maxSeq);
 
       const startOutcome = await this.startWorkerTurnWithRecovery({
         swarm,
@@ -867,6 +876,7 @@ export class WakeupScheduler {
       this.signal(swarmId);
     } finally {
       this.inFlightWakeups.delete(key);
+      this.sentThrough.delete(key);
       if (this.rescheduleAfterFlight.delete(key) && !this.shuttingDown && !failed) {
         this.schedule(swarmId, instanceId);
       }

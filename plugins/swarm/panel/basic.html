@@ -47,17 +47,23 @@ window.addEventListener('message',e=>{
  if(m.method==='ui/notifications/host-context-changed')context(m.params);
  if(m.method==='ui/resource-teardown'){closed=true;stop();parent.postMessage({jsonrpc:'2.0',id:m.id,result:{}},'*')}
  if(m.method==='ui/notifications/tool-result'){
-  try{let d=data(m.params);if(!d.room||d.room===room)return;room=d.room;archived=!!d.archived;$('send').hidden=archived;members=d.members;posts=d.after?[]:d.posts;seen=d.total;last=posts.at(-1)?.seq||0;
-  $('title').textContent=d.title;$('title').title=d.project;draw();poll()}catch(err){fail(err)}
+  try{let d=data(m.params);
+  if(d.empty){$('title').textContent='团队看板';$('live').textContent='未组队';$('send').hidden=true;teamView(d);return}
+  if(!d.room||d.room===room)return;room=d.room;archived=!!d.archived;$('send').hidden=archived;members=d.members;posts=d.after?[]:d.posts;seen=d.total;last=posts.at(-1)?.seq||0;
+  $('title').textContent=d.title;$('title').title=d.project;draw();teamView(d);poll()}catch(err){fail(err)}
  }
 });
 function fail(err){$('live').className='bad';$('live').textContent='未同步';$('error').textContent=err.message}
+function teamView(d){window.SwarmTeam.render(d,canSend?async text=>{
+ const ack=await rpc('ui/message',{role:'user',content:[{type:'text',text}]});if(ack?.isError)throw Error('未发送');
+}:null)}
 async function poll(){
  if(!room||closed||loading||document.hidden)return;loading=true;
  try{
  let d=data(await rpc('tools/call',{name:'view_state',arguments:{room,after:last,mode:full?"fullscreen":"inline"}}));
  if(d.room!==room)return;archived=!!d.archived;$('send').hidden=archived;if(d.title)$('title').textContent=d.title;
  let stamp=JSON.stringify(d.members);if(stamp!==rev||d.posts.length){members=d.members;rev=stamp;posts.push(...d.posts);last=posts.at(-1)?.seq||0;draw()}
+ teamView(d);
  $('live').className='';$('live').textContent=archived?'历史记录':last<d.total?'同步中':'● 实时';if($('error').dataset.type!=='send')$('error').textContent='';
  if(last<d.total)setTimeout(poll,10)
  }catch(err){fail(err)}finally{loading=false}
@@ -86,9 +92,9 @@ function draw(){
  }else if(tab===1){
  let open=area.querySelector('details')?.open;
  area.innerHTML=['coordinator','active','blocked','standby','retired'].map((s,i)=>{
- let group=members.filter(m=>(i?m.name!=='coordinator'&&m.status===s:m.name==='coordinator')&&[m.name,m.role,m.task,m.model].join(' ').toLowerCase().includes(q));if(!group.length)return '';
+ let group=members.filter(m=>(i?m.name!=='coordinator'&&m.status===s:m.name==='coordinator')&&[m.name,m.display_name,m.role,m.task,m.model].join(' ').toLowerCase().includes(q));if(!group.length)return '';
  let title=['协调者','执行中','受阻','待命','已移除'][i]+' · '+group.length;
- let body=group.map(m=>{let p=posts.findLast(x=>x.sender===m.name);return '<article>'+avatar(m.name)+'<div class="grow">'+link(m.name)+' <small class="'+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'">'+esc(m.role)+' · '+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'</small><div class="dim">'+esc(window.SwarmEffort.model(m))+(p?'　#'+p.seq:'')+'</div><p>'+esc(m.task)+'</p>'+(p?'<small>'+esc(p.body.slice(0,100))+'</small>':'')+'</div></article>'}).join('');
+ let body=group.map(m=>{let p=posts.findLast(x=>x.sender===m.name);return '<article>'+avatar(m.name)+'<div class="grow">'+(m.display_name?'<strong>'+esc(m.display_name)+'</strong> ':'')+link(m.name)+' <small class="'+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'">'+esc(m.role)+' · '+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'</small><p>'+esc(m.task)+'</p><div class="dim">'+esc(window.SwarmEffort.model(m))+(p?'　#'+p.seq:'')+'</div>'+(p?'<small>'+esc(p.body.slice(0,100))+'</small>':'')+'</div></article>'}).join('');
  return i===4?'<details '+(open?'open':'')+'><summary>'+title+'</summary>'+body+'</details>':'<h4>'+title+'</h4>'+body
  }).join('')||'<div class="empty">没有匹配的成员</div>';area.scrollTop=top;$('caption').textContent='点击成员可查看相关消息';
  }else graph()

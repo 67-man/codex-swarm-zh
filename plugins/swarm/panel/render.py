@@ -23,7 +23,7 @@ def js(text,label):
     return '<script data-source="'+label+'">'+safe+'</script>'
 html=get('index.html')
 html=re.sub(r'^\s*<link[^>]+https://fonts\.[^>]*>', '', html, flags=re.M)
-change('<script src="/preload.js"></script>',js((root/'effort.js').read_text(encoding='utf8')+'\n'+(root/'host.js').read_text(encoding='utf8'),'codex-sidecar-host'))
+change('<script src="/preload.js"></script>',js('\n'.join((root/f).read_text(encoding='utf8') for f in ('effort.js','team.js','host.js')),'codex-sidecar-host'))
 for name in ['styles.css','hive.css']:
     change('<link rel="stylesheet" href="/'+name+'">','<style data-source="'+name+'">'+get(name)+'</style>')
 for name in ['gif.js','hive.js','app.js']:

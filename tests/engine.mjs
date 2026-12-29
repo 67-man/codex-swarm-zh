@@ -369,3 +369,190 @@ test("a silent review turn cannot reuse a stale delivery as evidence for final a
  await assert.rejects(runner.finishSwarm(sid,r.seq),/未交付/);
  assert.equal(store.getSwarm(sid).status,"ACTIVE");
 });
+
+async function resident(t,n=2) {
+ const fixture=suite(t,n);
+ const {runner,finish,store,get}=fixture;
+ for(let i=1;i<=n;i++) await finish(i,"completed");
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,true);
+ const team=()=>runner.teams.describeRoom(sid);
+ const act=(action,fields={})=>runner.changeTeam(sid,{action,room:sid,revision:team().revision,...fields});
+ const postResult=async(i,options={})=>{
+   await waitFor(()=>get(i).activeTurnId);
+   const job=team().tasks.find(j=>j.owner===get(i).logicalName&&j.state==="running");
+   const turn=get(i).activeTurnId;
+   await runner.handlePostMessage(worker(get(i)),{kind:"done",text:"@coordinator verified #"+job.seq,...options});
+   await finish(i,"completed",null,"",turn);
+ };
+ return {...fixture,team,act,postResult};
+}
+
+test("300 real queue handoffs keep a fixed identity and bounded history without idle eviction",async t=>{
+ const {team,act,postResult,runner,store,get,calls}=await resident(t,1);
+ const start=team().roster.map(m=>[m.instance_id,m.thread_id,m.display_name]);
+ for(let round=1;round<=300;round++){
+   await act("assign",{tasks:[{member:"member1",text:"check "+round}]});
+   assert.equal(team().roster[1].task,"check "+round);
+   await postResult(1);
+   assert.equal(team().completed,round);
+   if(round%20===0){
+     await runner.handlePostMessage(caller,{kind:"done",text:"coordinator checkpoint "+round});
+     store.updateMemberRuntime(sid,get().instanceId,{idleSinceMs:Date.now()-3600000});
+     await runner.turnDriver.evictIdleWorkers();
+     assert.equal(get().runState,"waiting");
+     assert.deepEqual(team().roster.map(m=>[m.instance_id,m.thread_id,m.display_name]),start);
+   }
+ }
+ assert.equal(store.teamState(sid).jobs.length,24);
+ assert.equal(calls.filter(c=>c.method==="turn/start").length,300);
+ assert.equal(calls.length,300);
+ assert.equal(team().tasks.length,0);
+ assert.equal(store.getSwarm(sid).headSeq,616);
+});
+
+test("groups resolve to fixed instances and release dependent work only after both results",async t=>{
+ const {team,act,postResult,get,calls,history}=await resident(t,3);
+ await act("organize",{groups:[{name:"实现",members:["member2","member1","member2"]}],roles:{member3:"独立验收"}});
+ const identity=team().roster[3].display_name;
+ const rev=team().revision;
+ await act("assign",{tasks:[{group:"实现",text:"引用 @all 不能额外派工"},{member:"member3",text:"验收",after:[1]}]});
+ await assert.rejects(act("assign",{revision:rev,tasks:[{member:"member1",text:"duplicate"}]}),/TEAM_CHANGED/);
+ assert.equal(team().tasks.length,3);
+ assert.equal(team().tasks[2].state,"queued");
+ await postResult(2);
+ assert.equal(get(3).activeTurnId,null);
+ await postResult(1);
+ await waitFor(()=>get(3).activeTurnId);
+ assert.deepEqual(calls.map(c=>c.thread).sort(),["fixture-1","fixture-2","fixture-3"]);
+ assert.match(history().at(-1).bodyText,/前序交付 #6、#7/);
+ await postResult(3);
+ assert.equal(team().completed,3);
+ await act("organize",{groups:[{name:"复核",members:["member3"]}],roles:{member3:"复核员"}});
+ assert.equal(team().roster[3].display_name,identity);
+ assert.equal(team().roster[3].responsibility,"复核员");
+});
+
+test("pause freezes the remaining queue and a missing result requires review before resuming",async t=>{
+ const {runner,get,team,act,postResult,calls}=await resident(t,1);
+ await act("assign",{tasks:[{member:"member1",text:"first"},{member:"member1",text:"second",after:[1]}]});
+ await waitFor(()=>get().activeTurnId);
+ await act("pause");
+ await postResult(1);
+ assert.equal(team().tasks[0].state,"queued");
+ await wait(25);assert.equal(calls.length,1);
+ await act("resume");
+ await postResult(1,{text:"@coordinator [done] unrelated #9999"});
+ assert.equal(team().tasks[0].state,"review");
+ await act("resolve",{job:2,outcome:"retry"});
+ await postResult(1);
+ assert.equal(team().completed,2);
+ assert.equal(calls.length,3);
+ assert.equal(get().threadId,"fixture-1");
+ await assert.rejects(runner.finishSwarm(sid,1),/TEAM_RETAINED/);
+});
+
+test("invalid batches roll back, queue-only changes do not launch or copy workers",async t=>{
+ const {team,act,calls,history}=await resident(t);
+ for(const bad of [
+  {member:"member1",text:"bad dependency",after:[2]},
+  {member:"coordinator",text:"bad lead"},
+  {group:"missing",text:"no group"},
+  {member:"member1",group:"missing",text:"ambiguous target"}
+ ]) {
+   await assert.rejects(act("assign",{tasks:[{member:"member1",text:"should rollback"},bad]}));
+   assert.equal(team().tasks.length,0);
+ }
+ assert.equal(history().length,2);
+ assert.equal(calls.length,0);
+});
+
+test("only the owning conversation can reattach and live coordinators cannot steal the team",async t=>{
+ const {team,store,runner,act,history,calls,get}=await resident(t);
+ const before=team();
+ const second=new NativePanel(store,runner,"second",null);
+ assert.throws(()=>second.bindHost(caller.codexThreadId),/TEAM_BUSY/);
+ const third=new NativePanel(store,runner,"other",null);
+ third.bindHost("different");
+ await assert.rejects(third.special("open_board",{project,room:sid}),/TEAM_SCOPE/);
+ assert.throws(()=>third.bindHost(caller.codexThreadId),/TEAM_SCOPE/);
+ store.releaseTeams(caller.bridgeSessionId);
+ second.bindHost(caller.codexThreadId);
+ assert.equal((await second.special("team_board",{})).structuredContent.archived,false);
+ assert.deepEqual(team().roster.map(m=>m.thread_id),before.roster.map(m=>m.thread_id));
+ assert(team().roster.slice(1).every(m=>m.resume_on_demand));
+ assert.equal(get().threadId,"fixture-1");
+ assert.equal(calls.length,0);
+ assert.equal(history().length,2);
+});
+
+test("closing is guarded, archives history and prevents accidental automatic regeneration",async t=>{
+ const {act,team,runner,store,postResult,history,calls}=await resident(t,1);
+ await act("assign",{tasks:[{member:"member1",text:"validate"}]});
+ await assert.rejects(act("close",{confirm_close:true,expected_head_seq:history().at(-1).seq}),/TEAM_BUSY/);
+ await postResult(1);
+ await assert.rejects(act("close",{confirm_close:true,expected_head_seq:1}));
+ await assert.rejects(act("close",{expected_head_seq:history().at(-1).seq}));
+ await act("close",{confirm_close:true,expected_head_seq:history().at(-1).seq});
+ assert.equal(team().enabled,false);
+ assert.equal(store.getSwarm(sid).status,"ARCHIVED");
+ assert.equal(store.teamForThread(caller.codexThreadId),null);
+ assert(!calls.some(c=>["thread/delete","turn/interrupt"].includes(c.method)));
+ assert.throws(()=>runner.teams.claim(sid,caller.codexThreadId,"new",true),/TEAM_SCOPE/);
+});
+
+test("early model replies before turn/start RPC returns advance once without replaying the old assignment",async t=>{
+ const {team,act,runner,mock,get,finish}=await resident(t,1);
+ let runs=0;
+ mock.request=async method=>{
+   assert.equal(method,"turn/start");
+   const id="early-"+(++runs);
+   const job=team().tasks.find(j=>j.state==="running");
+   const result=await runner.handlePostMessage(worker(get()),{kind:"done",text:"@coordinator evidence #"+job.seq});
+   assert(!result.unread_mentions?.length);
+   await finish(1,"completed",null,"",id);
+   return {turn:{id}};
+ };
+ await act("assign",{tasks:[{member:"member1",text:"first"},{member:"member1",text:"second",after:[1]}]});
+ await waitFor(()=>team().completed===2);
+ await wait(30);
+ assert.equal(runs,2);
+ assert.equal(get().runState,"waiting");
+});
+
+test("pausing before a queued wake prevents execution and resume delivers exactly once",async t=>{
+ const {team,act,postResult,calls}=await resident(t,1);
+ await act("assign",{tasks:[{member:"member1",text:"pause before wake"}]});
+ await act("pause");
+ await wait(30);assert.equal(calls.length,0);
+ await act("resume");
+ await postResult(1);
+ assert.equal(calls.length,1); assert.equal(team().completed,1);
+});
+
+test("reconnect holds uncertain work and only an explicit retry can start it on its original thread",async t=>{
+ const {team,act,postResult,runner,store,get,calls}=await resident(t,1);
+ await act("assign",{tasks:[{member:"member1",text:"unfinished"}]});
+ await waitFor(()=>get().activeTurnId);
+ store.releaseTeams(caller.bridgeSessionId);
+ runner.teams.claim(sid,caller.codexThreadId,"replacement");
+ assert.equal(get().lastErrorCode,"teamInterrupted");
+ assert.equal(team().paused,true);assert.equal(team().tasks[0].state,"review");
+ await act("resume");await wait(20);
+ assert.equal(calls.length,1);
+ await act("resolve",{job:1,outcome:"retry"});
+ await postResult(1);
+ assert.equal(team().completed,1);assert.equal(get().threadId,"fixture-1");
+ assert.equal(calls.filter(c=>c.method==="turn/start").length,2);
+});
+
+test("a team never overrides an auth failure or runs dependent work through it",async t=>{
+ const {team,act,finish,get,calls}=await resident(t);
+ await act("assign",{tasks:[{member:"member1",text:"first"},{member:"member2",text:"verify",after:[1]}]});
+ await waitFor(()=>get().activeTurnId);
+ await finish(1,"failed","unauthorized","test failure",get().activeTurnId);
+ assert.equal(team().tasks[0].state,"review");assert.equal(team().tasks[1].state,"queued");
+ await assert.rejects(act("resolve",{job:1,outcome:"retry"}));
+ await assert.rejects(act("resolve",{job:1,outcome:"accept"}));
+ await act("pause");await act("resume");await wait(20);
+ assert.equal(calls.length,1);assert.equal(get().lastErrorCode,"unauthorized");
+});

@@ -27,6 +27,7 @@ export const QUOTA_ERROR_CODES = new Set([
 ]);
 
 export interface TurnDriverDeps {
+  onPark?: (member:MemberRecord, ok:boolean, pending:boolean)=>void;
   store: SwarmStore;
   appServer: IAppServerClient;
   router: IMentionRouter;
@@ -202,7 +203,7 @@ export class TurnDriver {
       const fresh = this.deps.store.getMemberByInstanceId(swarm.swarmId, target.instanceId);
       if (!fresh || fresh.phase !== "RUNNING") continue;
 
-      if (authBlocked(fresh)) {
+      if (authBlocked(fresh) || this.deps.store.teamState(swarm.swarmId)?.paused) {
         // Keep the message and its unread cursor. No RPC and no false wake acknowledgement.
         queuedTargets.push(fresh.logicalName);
         continue;
@@ -571,7 +572,8 @@ export class TurnDriver {
         this.deps.wakeups.clearTurnStartDeliveredSeq(latest.swarmId, latest.instanceId);
 
         // Natural-turn parking: immediately transition to waiting and check unread messages
-        const checkSince = Math.max(latest.waitSince, latest.lastReadSeq, latest.lastDeliveredSeq);
+        const checkSince = Math.max(latest.waitSince, latest.lastReadSeq, latest.lastDeliveredSeq,
+          turn.status==="completed" ? this.deps.wakeups.inFlightSeq(latest.swarmId,latest.instanceId) : 0);
         this.deps.wakeups.pruneSteeredSeqs(latest.swarmId, latest.instanceId, checkSince);
         const rawUnread = this.deps.store.getPendingWakeMessages({
           swarmId: latest.swarmId,
@@ -602,6 +604,7 @@ export class TurnDriver {
           idleSinceMs: Date.now()
         });
         this.deps.emitMemberUpdated(idleUpdated);
+        if (!authBlocked(latest)) this.deps.onPark?.(idleUpdated, turn.status==="completed", unreadMatches.length>0);
         this.turnCompletedEmitter.emit(`done:${latest.swarmId}:${latest.instanceId}`);
 
         // A successful confirmation only parks the worker. Do not immediately
@@ -814,7 +817,7 @@ export class TurnDriver {
     if (this.shuttingDown) return;
     const now = Date.now();
     for (const swarm of this.deps.store.listSwarms(false)) {
-      if (!this.isOwnedSwarm(swarm.swarmId)) continue;
+      if (!this.isOwnedSwarm(swarm.swarmId) || swarm.status!=="ACTIVE" || this.deps.store.teamState(swarm.swarmId)) continue;
       for (const m of this.deps.store.listMembers(swarm.swarmId, { includeKilled: false })) {
         if (
           m.role === "worker" &&

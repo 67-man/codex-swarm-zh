@@ -189,6 +189,9 @@ export class DeterministicMonitor implements IDeterministicMonitor {
   }
 
   private async scanSwarm(swarm: SwarmRecord, nowMs: number): Promise<void> {
+    // A resident team can sit between user turns for days. The assignment
+    // queue and explicit messages own wakeups, never time-based re-pings.
+    if (this.store.teamState(swarm.swarmId)) return;
     const aliveMembers = this.store.listMembers(swarm.swarmId, {
       includeKilled: false
     });
