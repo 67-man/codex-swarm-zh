@@ -11486,7 +11486,7 @@ function deriveOwnedWritableRoots(workspacePath, ownedPaths) {
 // src/shared/constants.ts
 import os2 from "node:os";
 import path4 from "node:path";
-var CODEX_SWARM_VERSION = "0.2.0-beta.1";
+var CODEX_SWARM_VERSION = "0.2.0-beta.2";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -11577,8 +11577,43 @@ function getSwarmPaths(homeDir = resolveSwarmHome()) {
   };
 }
 
+// src/shared/worker-name.ts
+var defaults = [
+  "alice",
+  "ben",
+  "charlie",
+  "oliver",
+  "ivy",
+  "leo",
+  "anna",
+  "mia",
+  "lily",
+  "liam",
+  "grace",
+  "finn",
+  "zoe",
+  "owen",
+  "claire",
+  "nora"
+];
+function nextWorkerName(used) {
+  for (let cycle = 1; ; cycle++) {
+    for (const first of defaults) {
+      const name2 = cycle === 1 ? first : first + cycle;
+      if (!used.has(name2)) {
+        used.add(name2);
+        return name2;
+      }
+    }
+  }
+}
+function displayName(name2) {
+  const base = name2.replace(/\d+$/, "");
+  return defaults.some((n) => n === base) ? name2[0].toUpperCase() + name2.slice(1) : name2;
+}
+
 // src/engine/team-coordinator.ts
-var name = external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/);
+var name = external_exports.string().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/);
 var label = external_exports.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
 var group = external_exports.strictObject({ name: label, members: external_exports.array(name).min(1).max(16) });
 var assignment = external_exports.strictObject({
@@ -11599,7 +11634,6 @@ var teamInput = external_exports.strictObject({
   expected_head_seq: external_exports.number().int().nonnegative().optional(),
   confirm_close: external_exports.literal(true).optional()
 });
-var fixedNames = ["星野", "青禾", "林川", "小满", "云帆", "知夏", "明澈", "远舟", "南星", "安然", "秋白", "阿岚", "小溪", "初阳", "清越", "松言"];
 var terminal = (j) => j.state === "done" || j.state === "cancelled";
 function finishJob(team, job, done) {
   job.state = done ? "done" : "cancelled";
@@ -11635,18 +11669,18 @@ var TeamCoordinator = class {
     if (!b || !this.store.ownsTeam(room2, b)) throw Error("TEAM_SCOPE: 请先在原对话打开团队。");
     return b;
   }
-  // Allocate once per instance, never by visual order or current task.
+  // A legacy team may contain independent nicknames. Keep the same threads,
+  // messages and duties while using the current @identity everywhere.
   syncRoster(room2, briefs) {
     const state2 = this.store.teamState(room2);
     if (!state2 || state2.closedAt) return;
     const roster = this.store.listMembers(room2, { includeKilled: false });
-    if (roster.every((m) => state2.names[m.instanceId])) return;
+    if (roster.every((m) => state2.names[m.instanceId] === displayName(m.logicalName) && state2.roles[m.instanceId])) return;
     const current = this.store.getSwarm(room2);
     this.store.changeTeam(room2, this.bridge(room2), void 0, (t) => {
       for (const m of roster) {
-        if (t.names[m.instanceId]) continue;
-        const used = new Set(Object.values(t.names));
-        t.names[m.instanceId] = m.role === "coordinator" ? "明远" : fixedNames.find((n) => !used.has(n)) ?? "队员" + (used.size + 1);
+        t.names[m.instanceId] = displayName(m.logicalName);
+        if (t.roles[m.instanceId]) continue;
         const plan = current.plan?.tasks?.[m.logicalName];
         t.roles[m.instanceId] = plan || briefs?.get(m.instanceId)?.trim().slice(0, 320) || (m.role === "coordinator" ? "分工、整合与验收" : m.logicalName.startsWith("verifier") ? "独立验证与复验" : "执行与自测");
       }
@@ -11681,7 +11715,7 @@ var TeamCoordinator = class {
         const role = state2.roles[id] ?? room2.plan?.tasks?.[m.logicalName] ?? "协作";
         return {
           name: m.logicalName,
-          display_name: state2.names[id] ?? m.logicalName,
+          display_name: displayName(m.logicalName),
           instance_id: id,
           thread_id: m.threadId,
           responsibility: role,
@@ -11823,7 +11857,7 @@ var TeamCoordinator = class {
         kind: "contract",
         senderName: "coordinator",
         senderInstanceId: COORDINATOR_INSTANCE_ID,
-        text: "@" + m.logicalName + " [团队任务 T" + job.id + " · " + t.names[m.instanceId] + "] " + job.text + sources + "\n职责：" + role + "。完成后用 done 向 @coordinator 回报，引用本帖 #序号并附验证结果。受阻时发 blocker。",
+        text: "@" + m.logicalName + " [团队任务 T" + job.id + "] " + job.text + sources + "\n职责：" + role + "。完成后用 done 向 @coordinator 回报，引用本帖 #序号并附验证结果。受阻时发 blocker。",
         mentions: [{ targetInstanceId: m.instanceId, mentionToken: "@" + m.logicalName }]
       });
       job.seq = record2.seq;
@@ -11854,7 +11888,7 @@ var TeamCoordinator = class {
 };
 
 // src/native-panel.ts
-var uri = "ui://swarm-zh/v0.2.0-beta.1/board.html";
+var uri = "ui://swarm-zh/v0.2.0-beta.2/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var teamUri = uri.replace("/board.html", "/team.html");
@@ -11871,12 +11905,12 @@ var open = external_exports.strictObject({
   room: room.optional(),
   model: external_exports.string().min(1).max(128).optional(),
   coordinator_effort: external_exports.enum(effortLevels).optional().describe("当前主会话实际档位；未确认时省略。新建同模型成员默认继承。"),
-  team_mode: external_exports.literal(true).optional().describe("用户开启团队模式时设为 true。按宿主对话绑定，重开优先沿用原班成员。")
+  team_mode: external_exports.boolean().optional().describe("新建看板默认开启本对话的持续团队。用户只需临时蜂群时传 false。按 room 重看历史不会启用团队。")
 });
 var state = external_exports.strictObject({ room, after: external_exports.number().int().nonnegative().default(0), mode: external_exports.enum(["inline", "fullscreen"]).optional() });
 var result = (d, ui = false) => ({ structuredContent: d, content: [{ type: "text", text: JSON.stringify(d) }], ...ui ? { _meta: meta } : {} });
 var schema = (v) => external_exports.toJSONSchema(v, { io: "input" });
-var direct = external_exports.strictObject({ room, name: external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/), text: external_exports.string().trim().min(1).max(8e3) });
+var direct = external_exports.strictObject({ room, name: external_exports.string().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/), text: external_exports.string().trim().min(1).max(8e3) });
 var finish = external_exports.strictObject({
   room,
   expected_head_seq: external_exports.number().int().positive().describe("全体验收后协调者最新的无收件人 done 序号。")
@@ -11908,11 +11942,21 @@ var tools = [
   { name: "finish_swarm", description: "仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。", inputSchema: schema(finish), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
   { name: "resume_after_auth", description: "Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.", inputSchema: schema(recovery), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "direct_message", description: "Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.", inputSchema: schema(direct), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
-  { name: "open_board", description: "开始蜂群协作、委派子任务或复用同一组 worker 的原生内嵌看板。新团队传绝对项目路径、目标标题和实际模型。重开卡片只传 project 和 room。", inputSchema: schema(open), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, _meta: meta },
+  { name: "open_board", description: "新建内嵌蜂群看板默认开启持续团队，传绝对项目路径、目标标题和实际模型。只看已有房间传 project 和 room。临时蜂群用 team_mode=false。", inputSchema: schema(open), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, _meta: meta },
   { name: "view_state", description: "Embedded board synchronization only.", inputSchema: schema(state), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { ui: { visibility: ["app"] } } },
   { name: "panel_status", description: "Check actual embedded UI handshake and active room before starting workers.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true, openWorldHint: false } }
 ];
 var policy = "Only act within the assigned task. No delegation. No browsers or external services. No credentials or sensitive data in posts. Follow applicable AGENTS.md and user constraints. Post concise evidence with post_message and use @name to request action. ";
+var reviewPolicy = "Independent verification only. Do not edit the implementation.";
+function visibleBrief(body) {
+  const prefix = body.match(/^@[a-z0-9_-]+ /i)?.[0];
+  if (!prefix) return body;
+  for (const flags of ["", "\n" + reviewPolicy]) {
+    const marker = prefix + policy + flags + "\n[任务]\n";
+    if (body.startsWith(marker)) return prefix + body.slice(marker.length);
+  }
+  return body;
+}
 var NativePanel = class {
   constructor(store, lifecycle, bridge, thread) {
     this.store = store;
@@ -11980,26 +12024,31 @@ var NativePanel = class {
     const team = this.lifecycle.teams.describeRoom(id);
     const info = new Map(team?.roster.map((m) => [m.instance_id, m]));
     const names = new Map(raw.map((m) => [m.instanceId, m.isCurrentAlias ? m.logicalName : m.instanceId]));
-    const members = raw.map((m) => ({
-      name: names.get(m.instanceId),
-      agent_id: m.threadId,
-      model: m.model,
-      effort: m.effort,
-      reported_effort: this.lifecycle.reportedEffort(m.threadId, m.model),
-      role: m.role === "coordinator" ? "协调者" : m.logicalName.startsWith("verifier") ? "独立验证" : "执行者",
-      display_name: info.get(m.instanceId)?.display_name,
-      responsibility: info.get(m.instanceId)?.responsibility,
-      task: authBlocked(m) ? AUTH_NOTICE : info.get(m.instanceId)?.task ?? r.plan?.tasks?.[m.logicalName] ?? (m.role === "coordinator" ? r.title : m.workspaceMode),
-      status: m.phase === "KILLED" ? "retired" : m.lastErrorCode ? "blocked" : m.runState === "working" ? "active" : "standby",
-      lastRead: m.lastReadSeq,
-      phase: m.runState,
-      wake: m.wakeMode,
-      workspace: m.workspaceMode
-    }));
+    const members = raw.map((m) => {
+      const initial = m.role === "worker" ? this.store.initialBrief(id, m.instanceId) : null;
+      const review = m.logicalName.startsWith("verifier") || initial?.startsWith("@" + m.logicalName + " " + policy + "\n" + reviewPolicy + "\n[任务]\n");
+      const fallback = initial ? visibleBrief(initial).replace(/^@[a-z0-9_-]+ /i, "").slice(0, 320) : void 0;
+      return {
+        name: names.get(m.instanceId),
+        agent_id: m.threadId,
+        model: m.model,
+        effort: m.effort,
+        reported_effort: this.lifecycle.reportedEffort(m.threadId, m.model),
+        role: m.role === "coordinator" ? "协调者" : review ? "独立验证" : "执行者",
+        display_name: displayName(names.get(m.instanceId)),
+        responsibility: info.get(m.instanceId)?.responsibility,
+        task: authBlocked(m) ? AUTH_NOTICE : info.get(m.instanceId)?.task ?? r.plan?.tasks?.[m.logicalName] ?? fallback ?? (m.role === "coordinator" ? r.title : "等待分工"),
+        status: m.phase === "KILLED" ? "retired" : m.lastErrorCode ? "blocked" : m.runState === "working" ? "active" : "standby",
+        lastRead: m.lastReadSeq,
+        phase: m.runState,
+        wake: m.wakeMode,
+        workspace: m.workspaceMode
+      };
+    });
     const posts = this.store.queryMessages({ swarmId: id, since: after, limit: 60, includeBriefBodies: true }).map((p) => ({
       seq: p.seq,
       ts: p.createdAtMs,
-      body: p.fullBriefText || p.bodyText,
+      body: p.kind === "brief" ? visibleBrief(p.fullBriefText || p.bodyText) : p.bodyText,
       sender: names.get(p.senderInstanceId) ?? p.senderName,
       kind: p.kind,
       channel: p.channel,
@@ -12060,6 +12109,9 @@ var NativePanel = class {
       let id = a.room;
       if (a.team_mode && !this.thread) throw Error("TEAM_ID_MISSING: 宿主未提供当前对话编号，不能安全创建长期团队。");
       const bound = this.thread ? this.store.teamForThread(this.thread) : null;
+      const startTeam = a.team_mode ?? (!!this.thread && !a.room && !bound && !this.active);
+      if (a.team_mode === false && bound && (!id || id === bound.swarmId))
+        throw Error("TEAM_RETAINED: 当前团队已开启。如需改为临时蜂群，请先按用户要求关闭原团队。");
       if (bound && !id) {
         if (bound.cwd !== project) throw Error("TEAM_SCOPE: 本对话已经绑定其他项目。");
         id = bound.swarmId;
@@ -12075,7 +12127,7 @@ var NativePanel = class {
         id = out.swarm_id;
         this.select(id, project);
       }
-      if (a.team_mode) {
+      if (startTeam) {
         if (this.store.getSwarm(id)?.cwd !== project) throw Error("TEAM_SCOPE: 项目不匹配。");
         this.lifecycle.teams.claim(id, this.thread, this.bridge, true);
       }
@@ -12125,13 +12177,13 @@ var NativePanel = class {
         throw Error(AUTH_NOTICE);
       const v = this.viewed.get(this.active);
       if (!v || Date.now() - v.time > 3e4) throw Error("PANEL_NOT_CONNECTED: open the native card first. No workers started.");
-      if (a.tasks || a.n || !Array.isArray(a.members) || !a.members.length || a.members.length > 3) throw Error("Use members array of 1–3 named workers.");
+      if (a.tasks || a.n || !Array.isArray(a.members) || !a.members.length || a.members.length > 3) throw Error("Use a members array of 1–3 workers. Omit names for automatic English names.");
       if (this.store.listMembers(this.active, { includeKilled: false }).filter((m) => m.role === "worker").length + a.members.length > 3) throw Error("Three live workers maximum.");
       for (const m of a.members) {
         if (!m || typeof m.brief !== "string" || !m.brief.trim() || m.model_provider || m.fork || m.skills || m.sandbox === "danger-full-access") throw Error("Provide an explicit, scoped worker brief. No provider change, fork, skills or full access.");
-        m.brief = policy + "\n[任务]\n" + m.brief;
+        m.brief = policy + (m.verifier ? "\n" + reviewPolicy : "") + "\n[任务]\n" + m.brief;
         m.mcp_allowlist = [];
-        if (m.sandbox !== "workspace-write" || /^verifier/.test(m.name)) m.sandbox = "read-only";
+        if (m.verifier || m.sandbox !== "workspace-write" || /^verifier/i.test(m.name)) m.sandbox = "read-only";
         if (m.sandbox === "workspace-write" && (!m.workspace || m.workspace === "inherit") && !m.owned_paths?.length) throw Error("Specify non-overlapping owned_paths or an isolated Git workspace.");
       }
     }
@@ -12618,7 +12670,7 @@ var swarmPlanSchema = external_exports.object({
     title: external_exports.string().min(1).describe("Short top-level goal title for the swarm."),
     line: external_exports.string().optional().describe("Optional one-line goal summary or scope boundary.")
   }).strict().describe("Top-level swarm goal shown on the board."),
-  tasks: external_exports.record(external_exports.string(), external_exports.string()).optional().describe("Map of { '<worker_name>': '<task description>' }. Keys MUST match worker logical names (or instance_ids) so Web UI completion tracks automatically from their [done] posts."),
+  tasks: external_exports.record(external_exports.string().toLowerCase(), external_exports.string()).optional().describe("Map of { '<worker_name>': '<task description>' }. Keys MUST match worker logical names (or instance_ids) so Web UI completion tracks automatically from their [done] posts."),
   threads: external_exports.array(
     external_exports.object({
       id: external_exports.string().min(1).describe("Unique workstream identifier."),
@@ -12629,7 +12681,8 @@ var swarmPlanSchema = external_exports.object({
   ).optional().describe("Optional workstream groupings displayed on the swarm board.")
 }).strict();
 var swarmAddMemberSchema = external_exports.object({
-  name: external_exports.string().min(1).describe("Unique worker logical name (lowercase a-z0-9_- up to 24 chars; not reserved)."),
+  name: external_exports.string().trim().min(1).toLowerCase().optional().describe("默认省略，自动分配固定英文名 Alice、Ben、Charlie 等。指定名字时用 1–24 位英文字母、数字、短横线或下划线。"),
+  verifier: external_exports.boolean().optional().describe("独立复核员设为 true，强制只读。无需用职能给成员命名。"),
   brief: external_exports.string().min(1).describe("Assignment brief posted publicly on the board for this worker."),
   fork: external_exports.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
   workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
@@ -12644,9 +12697,9 @@ var swarmAddMemberSchema = external_exports.object({
 }).strict();
 var swarmSchema = external_exports.object({
   action: swarmActionEnum.describe("Operation to perform on the swarm."),
-  name: external_exports.string().min(1).optional().describe("Target member logical name (or base prefix when n > 1 or tasks is set). Mutually exclusive with members/names."),
-  names: external_exports.array(external_exports.string().min(1)).min(1).max(16).optional().describe("Batch list of target member names for action='merge' or action='kill' (1..16). Mutually exclusive with name."),
-  members: external_exports.array(swarmAddMemberSchema).min(1).max(16).optional().describe("Batch heterogeneous member specifications to spawn in one action='add' call (1..16). Mutually exclusive with name, n, and tasks."),
+  name: external_exports.string().min(1).toLowerCase().optional().describe("Target member logical name (or base prefix when n > 1 or tasks is set). Mutually exclusive with members/names."),
+  names: external_exports.array(external_exports.string().min(1).toLowerCase()).min(1).max(16).optional().describe("Batch list of target member names for action='merge' or action='kill' (1..16). Mutually exclusive with name."),
+  members: external_exports.array(swarmAddMemberSchema).min(1).max(16).optional().describe("一次加入 1–3 名成员。默认只传 brief，省略 name 来分配固定英文名。独立复核员传 verifier=true。 Mutually exclusive with name, n, and tasks."),
   all_workers: external_exports.boolean().optional().describe("When action='kill', terminate all active workers (or caller's descendants if called by a worker). Mutually exclusive with name and names."),
   brief: external_exports.string().optional().describe("Assignment brief posted publicly on the board for action='add'."),
   fork: external_exports.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
@@ -12665,7 +12718,7 @@ var swarmSchema = external_exports.object({
   cascade: external_exports.boolean().optional().describe("When action='kill', recursively kill descendants spawned by target (default true)."),
   force: external_exports.boolean().optional().describe("When action='kill', remove worktree/clone even if dirty or unmerged after snapshot archiving."),
   title: external_exports.string().optional().describe("Swarm title for action='title' (coordinator only)."),
-  plan: swarmPlanSchema.optional().describe("Optional structured swarm goal and task plan for action='title' (may be called again mid-swarm to update plan). Keys in plan.tasks and entries in plan.threads[].tasks MUST match worker logical names (e.g. {'parser': 'Build parser', 'verifier': 'Adversarial QA'}) so completion tracks automatically."),
+  plan: swarmPlanSchema.optional().describe("Optional structured swarm goal and task plan for action='title' (may be called again mid-swarm to update plan). Keys in plan.tasks and entries in plan.threads[].tasks MUST match worker logical names (e.g. {'alice': 'Build parser', 'ben': 'Independent QA'}) so completion tracks automatically."),
   op: channelOpEnum.optional().describe("Channel sub-operation when action='channel'."),
   channel: external_exports.string().min(1).optional().describe("Target channel name when action='channel'."),
   topic: external_exports.string().optional().describe("Channel topic description when action='channel' and op='create'."),
@@ -13986,6 +14039,15 @@ var SwarmStore = class {
     ).get(swarmId, seq);
     return row?.full_brief_text ?? null;
   }
+  initialBrief(swarmId, instanceId) {
+    const row = this.db.prepare(
+      `SELECT coalesce(m.full_brief_text,m.body_text) AS text
+       FROM message_mentions mm JOIN messages m ON m.swarm_id=mm.swarm_id AND m.seq=mm.seq
+       WHERE mm.swarm_id=? AND mm.target_instance_id=? AND m.kind='brief'
+       ORDER BY mm.seq LIMIT 1`
+    ).get(swarmId, instanceId);
+    return row?.text ?? null;
+  }
   listBoardMessages(swarmId) {
     const rows = this.db.prepare("SELECT * FROM messages WHERE swarm_id=? ORDER BY seq ASC").all(swarmId);
     return rows.map((r) => rowToMessage(r, true));
@@ -15163,7 +15225,7 @@ var VERIFIER_ROLE_ADDENDUM = [
   `- For web/UI/interactive visual deliverables: keep <= 4 total JPEG images in conversation history — up to 2 single-pass 2x2 JPEG sheets (>= 640x360/tile) covering BOTH key feature/preset views AND the default live/start view + secondary overlays at desktop (1440x900) and compact (1280x720) viewports, plus at most 1–2 composite detail-crop JPEGs combining fine text/layout/HUD seam crops (never load 8–12 separate crop files). Probe real user interactions & edge states (modal/dialog open/close, empty/error/reset transitions, keyboard/pointer flows, and rendered bounding-box overlap across ALL visible UI/overlay/modal elements at both viewports) and check visual craft, contrast, and clipping.`
 ].join("\n");
 function buildWorkerAssignmentHeader(spec) {
-  const isVerifierRole = DEFAULT_SANDBOX_READONLY_NAME_REGEX.test(spec.logicalName);
+  const isVerifierRole = spec.verifier || DEFAULT_SANDBOX_READONLY_NAME_REGEX.test(spec.logicalName);
   return [
     `[swarm initial assignment #${spec.briefSeq} for @${spec.logicalName}]`,
     `Identity: "${spec.logicalName}" (${spec.instanceId}) | Parent: @${spec.parentName}`,
@@ -16222,10 +16284,9 @@ var RosterManager = class {
       }
       const seenNames = /* @__PURE__ */ new Set();
       specs = input.members.map((m) => {
-        const logicalName = m.name?.trim();
-        if (!logicalName) throw new SwarmError("INVALID_NAME", "Each member in 'members' requires a non-empty name.");
-        validateLogicalMemberName(logicalName);
-        if (seenNames.has(logicalName)) {
+        const logicalName = m.name?.trim().toLowerCase() ?? "";
+        if (m.name !== void 0) validateLogicalMemberName(logicalName);
+        if (logicalName && seenNames.has(logicalName)) {
           throw new SwarmError("NAME_ALREADY_ACTIVE", `Duplicate member name "${logicalName}" in batch add.`, { name: logicalName });
         }
         seenNames.add(logicalName);
@@ -16233,6 +16294,7 @@ var RosterManager = class {
         if (!briefText) throw new SwarmError("INVALID_NAME", `Member "${logicalName}" in 'members' requires a non-empty brief.`);
         return {
           logicalName,
+          verifier: m.verifier,
           briefText,
           forkSource: m.fork?.trim() || void 0,
           workspaceMode: m.workspace,
@@ -16293,6 +16355,8 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
       }
       this.deps.onSwarmActivated?.(swarm.swarmId);
       const allExistingMembers = this.deps.store.listMembers(swarm.swarmId, { includeKilled: true });
+      const reserved = /* @__PURE__ */ new Set([...allExistingMembers.map((m) => m.logicalName), ...specs.map((s) => s.logicalName)]);
+      for (const spec of specs) if (!spec.logicalName) spec.logicalName = nextWorkerName(reserved);
       const pendingLeases = [...this.deps.store.listActiveOwnedPathLeases(swarm.swarmId)];
       const validatedSpecs = specs.map((item) => {
         const existingRows = allExistingMembers.filter((m) => m.logicalName === item.logicalName);
@@ -16319,7 +16383,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
         const model = item.model?.trim() || input.model?.trim() || parentMember.model;
         const modelProvider = item.modelProvider !== void 0 ? item.modelProvider : input.model_provider !== void 0 ? input.model_provider : parentMember.modelProvider;
         const effort = inheritEffort(parentMember, model, item.effort, input.effort);
-        const sandbox = inferDefaultSandboxMode(item.logicalName, item.sandbox ?? input.sandbox);
+        const sandbox = item.verifier ? "read-only" : inferDefaultSandboxMode(item.logicalName, item.sandbox ?? input.sandbox);
         const requestedChannels = item.channels && item.channels.length > 0 ? item.channels : input.channels && input.channels.length > 0 ? input.channels : caller.role === "worker" ? parentMember.channels : [MAIN_CHANNEL_NAME];
         const briefChannel = requestedChannels.find((c) => c !== MAIN_CHANNEL_NAME) ?? MAIN_CHANNEL_NAME;
         const skills = item.skills ?? input.skills ?? [];
@@ -16327,6 +16391,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
         const forkSource = item.forkSource ?? input.fork;
         return {
           logicalName: item.logicalName,
+          verifier: item.verifier,
           briefText: item.briefText,
           nextGen,
           workspaceMode,
@@ -16426,6 +16491,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
         });
         return [{
           member: this.deps.store.getMemberByInstanceId(swarm.swarmId, member.instanceId),
+          verifier: item.verifier,
           briefText: item.briefText,
           briefSeq: briefRecord.seq,
           threadId
@@ -16453,6 +16519,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
             item.member.skills
           );
           const assignmentHeader = buildWorkerAssignmentHeader({
+            verifier: item.verifier,
             briefSeq: item.briefSeq,
             logicalName: item.member.logicalName,
             instanceId: item.member.instanceId,
@@ -16468,7 +16535,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
             ...skillInputs,
             {
               type: "text",
-              text: [assignmentHeader, team ? "团队固定名字：" + team.names[item.member.instanceId] + "。使用 @" + item.member.logicalName + " 收发消息，保持此身份和原线程。当前职责：" + team.roles[item.member.instanceId] : "", item.briefText].filter(Boolean).join("\n\n"),
+              text: [assignmentHeader, team ? "使用 @" + displayName(item.member.logicalName) + " 收发消息，保持此身份和原线程。当前职责：" + team.roles[item.member.instanceId] : "", item.briefText].filter(Boolean).join("\n\n"),
               text_elements: []
             }
           ];

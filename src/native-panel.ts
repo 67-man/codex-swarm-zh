@@ -11,18 +11,19 @@ import type {SwarmStore} from "./store/swarm-store.js";
 import type {LifecycleManager} from "./engine/lifecycle-manager.js";
 import {canonicalizePath} from "./shared/paths.js";
 import {teamInput} from "./engine/team-coordinator.js";
-const uri="ui://swarm-zh/v0.2.0-beta.1/board.html",mimeType="text/html;profile=mcp-app";
+import {displayName} from "./shared/worker-name.js";
+const uri="ui://swarm-zh/v0.2.0-beta.2/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
   "openai/ui":{entrypoints:[{type:"thread"}]}};
 const room=z.string().regex(/^[0-9a-f-]{36}$/);
 const open=z.strictObject({project:z.string().min(1),title:z.string().min(1).max(240).optional(),room:room.optional(),model:z.string().min(1).max(128).optional(),coordinator_effort:z.enum(effortLevels).optional().describe("当前主会话实际档位；未确认时省略。新建同模型成员默认继承。"),
-  team_mode:z.literal(true).optional().describe("用户开启团队模式时设为 true。按宿主对话绑定，重开优先沿用原班成员。")});
+  team_mode:z.boolean().optional().describe("新建看板默认开启本对话的持续团队。用户只需临时蜂群时传 false。按 room 重看历史不会启用团队。")});
 const state=z.strictObject({room,after:z.number().int().nonnegative().default(0),mode:z.enum(["inline","fullscreen"]).optional()});
 const result=(d:unknown,ui=false)=>({structuredContent:d,content:[{type:"text",text:JSON.stringify(d)}],...(ui?{_meta:meta}:{})});
 const schema=(v:z.ZodType)=>z.toJSONSchema(v,{io:"input"});
-const direct=z.strictObject({room,name:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/),text:z.string().trim().min(1).max(8000)});
+const direct=z.strictObject({room,name:z.string().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/),text:z.string().trim().min(1).max(8000)});
 const finish=z.strictObject({
   room, expected_head_seq:z.number().int().positive().describe("全体验收后协调者最新的无收件人 done 序号。")
 });
@@ -40,11 +41,21 @@ const tools=[
  {name:"finish_swarm",description:"仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。",inputSchema:schema(finish),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
  {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
- {name:"open_board",description:"开始蜂群协作、委派子任务或复用同一组 worker 的原生内嵌看板。新团队传绝对项目路径、目标标题和实际模型。重开卡片只传 project 和 room。",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
+ {name:"open_board",description:"新建内嵌蜂群看板默认开启持续团队，传绝对项目路径、目标标题和实际模型。只看已有房间传 project 和 room。临时蜂群用 team_mode=false。",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
  {name:"view_state",description:"Embedded board synchronization only.",inputSchema:schema(state),annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"panel_status",description:"Check actual embedded UI handshake and active room before starting workers.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}}
 ];
 const policy="Only act within the assigned task. No delegation. No browsers or external services. No credentials or sensitive data in posts. Follow applicable AGENTS.md and user constraints. Post concise evidence with post_message and use @name to request action. ";
+const reviewPolicy="Independent verification only. Do not edit the implementation.";
+function visibleBrief(body:string) {
+  const prefix=body.match(/^@[a-z0-9_-]+ /i)?.[0];
+  if(!prefix)return body;
+  for(const flags of ["","\n"+reviewPolicy]){
+    const marker=prefix+policy+flags+"\n[任务]\n";
+    if(body.startsWith(marker))return prefix+body.slice(marker.length);
+  }
+  return body;
+}
 export class NativePanel{
  readonly tools=tools;
  readonly resource={uri,mimeType,name:"🐝 Swarm · 蜂群"};
@@ -94,11 +105,16 @@ export class NativePanel{
    const team=this.lifecycle.teams.describeRoom(id);
    const info=new Map(team?.roster.map(m=>[m.instance_id,m]));
    const names=new Map(raw.map(m=>[m.instanceId,m.isCurrentAlias?m.logicalName:m.instanceId]));
-   const members=raw.map(m=>({name:names.get(m.instanceId),agent_id:m.threadId,model:m.model,effort:m.effort,reported_effort:this.lifecycle.reportedEffort(m.threadId,m.model),role:m.role==="coordinator"?"协调者":m.logicalName.startsWith("verifier")?"独立验证":"执行者",
-     display_name:info.get(m.instanceId)?.display_name, responsibility:info.get(m.instanceId)?.responsibility,
-     task:authBlocked(m)?AUTH_NOTICE:info.get(m.instanceId)?.task??r.plan?.tasks?.[m.logicalName]??(m.role==="coordinator"?r.title:m.workspaceMode),status:m.phase==="KILLED"?"retired":m.lastErrorCode?"blocked":m.runState==="working"?"active":"standby",lastRead:m.lastReadSeq,phase:m.runState,wake:m.wakeMode,workspace:m.workspaceMode}));
+   const members=raw.map(m=>{
+     const initial=m.role==="worker"?this.store.initialBrief(id,m.instanceId):null;
+     const review=m.logicalName.startsWith("verifier")||initial?.startsWith("@"+m.logicalName+" "+policy+"\n"+reviewPolicy+"\n[任务]\n");
+     const fallback=initial?visibleBrief(initial).replace(/^@[a-z0-9_-]+ /i,"").slice(0,320):undefined;
+     return {name:names.get(m.instanceId),agent_id:m.threadId,model:m.model,effort:m.effort,reported_effort:this.lifecycle.reportedEffort(m.threadId,m.model),role:m.role==="coordinator"?"协调者":review?"独立验证":"执行者",
+     display_name:displayName(names.get(m.instanceId)!), responsibility:info.get(m.instanceId)?.responsibility,
+     task:authBlocked(m)?AUTH_NOTICE:info.get(m.instanceId)?.task??r.plan?.tasks?.[m.logicalName]??fallback??(m.role==="coordinator"?r.title:"等待分工"),status:m.phase==="KILLED"?"retired":m.lastErrorCode?"blocked":m.runState==="working"?"active":"standby",lastRead:m.lastReadSeq,phase:m.runState,wake:m.wakeMode,workspace:m.workspaceMode};
+   });
    const posts=this.store.queryMessages({swarmId:id,since:after,limit:60,includeBriefBodies:true}).map(p=>({
-     seq:p.seq,ts:p.createdAtMs,body:p.fullBriefText||p.bodyText,sender:names.get(p.senderInstanceId)??p.senderName,kind:p.kind,channel:p.channel,
+     seq:p.seq,ts:p.createdAtMs,body:p.kind==="brief"?visibleBrief(p.fullBriefText||p.bodyText):p.bodyText,sender:names.get(p.senderInstanceId)??p.senderName,kind:p.kind,channel:p.channel,
      to:p.mentions.length?p.mentions.map(x=>names.get(x.targetInstanceId)??x.mentionToken.replace(/^@/,"")):p.bodyText.includes("@all")?["all"]:[]}));
    return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,team,archived:id!==this.active||r.status!=="ACTIVE"};
  }
@@ -154,6 +170,11 @@ export class NativePanel{
      let id=a.room;
      if (a.team_mode&&!this.thread) throw Error("TEAM_ID_MISSING: 宿主未提供当前对话编号，不能安全创建长期团队。");
      const bound=this.thread?this.store.teamForThread(this.thread):null;
+     // Only a new, host-bound board opts in by default. Reopening a card
+     // must never promote history or silently convert an existing one-off.
+     const startTeam=a.team_mode ?? (!!this.thread && !a.room && !bound && !this.active);
+     if(a.team_mode===false && bound && (!id||id===bound.swarmId))
+       throw Error("TEAM_RETAINED: 当前团队已开启。如需改为临时蜂群，请先按用户要求关闭原团队。");
      if(bound&&!id) {
        if(bound.cwd!==project)throw Error("TEAM_SCOPE: 本对话已经绑定其他项目。");
        id=bound.swarmId;
@@ -170,7 +191,7 @@ export class NativePanel{
        id=(out as {swarm_id:string}).swarm_id;
        this.select(id,project);
      }
-     if(a.team_mode) {
+     if(startTeam) {
        if(this.store.getSwarm(id)?.cwd!==project)throw Error("TEAM_SCOPE: 项目不匹配。");
        this.lifecycle.teams.claim(id,this.thread!,this.bridge,true);
      }
@@ -219,13 +240,13 @@ export class NativePanel{
        throw Error(AUTH_NOTICE);
      const v=this.viewed.get(this.active);
      if(!v||Date.now()-v.time>30000)throw Error("PANEL_NOT_CONNECTED: open the native card first. No workers started.");
-     if(a.tasks||a.n||!Array.isArray(a.members)||!a.members.length||a.members.length>3)throw Error("Use members array of 1–3 named workers.");
+     if(a.tasks||a.n||!Array.isArray(a.members)||!a.members.length||a.members.length>3)throw Error("Use a members array of 1–3 workers. Omit names for automatic English names.");
      if(this.store.listMembers(this.active,{includeKilled:false}).filter(m=>m.role==="worker").length+a.members.length>3)throw Error("Three live workers maximum.");
      for(const m of a.members){
        if(!m||typeof m.brief!=="string"||!m.brief.trim()||m.model_provider||m.fork||m.skills||m.sandbox==="danger-full-access")throw Error("Provide an explicit, scoped worker brief. No provider change, fork, skills or full access.");
-       m.brief=policy+"\n[任务]\n"+m.brief;
+       m.brief=policy+(m.verifier?"\n"+reviewPolicy:"")+"\n[任务]\n"+m.brief;
        m.mcp_allowlist=[];
-       if(m.sandbox!=="workspace-write"||/^verifier/.test(m.name))m.sandbox="read-only";
+       if(m.verifier || m.sandbox!=="workspace-write"||/^verifier/i.test(m.name))m.sandbox="read-only";
        if(m.sandbox==="workspace-write"&&(!m.workspace||m.workspace==="inherit")&&!m.owned_paths?.length)throw Error("Specify non-overlapping owned_paths or an isolated Git workspace.");
      }
    }

@@ -6,17 +6,17 @@
   const pending = new Map();
   const ready = Promise.withResolvers();
   const state = {room:"", members:[], posts:[], title:"", project:"", archived:false, last:0};
-  let next=0, mode="inline", closed=false, label="", version=0, lastChange="", lastSeen=0;
+  let next=0, mode="inline", closed=false, label="", route="", version=0, lastChange="", lastSeen=0;
   let shareView=false, lastView="", loaded=false;
   function reportView() {
     if(!shareView||closed||document.hidden||!state.room||!window.SwarmHive)return;
     const active=document.querySelector(".tabs .tab.active");
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
-    const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:document.querySelectorAll(".msg-av.bee img").length,tab:active.dataset.tab,mode,
+    const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:document.querySelectorAll(".msg-av.bee img,#sw-team .tm-bee").length,sidebarButton:get("codex-expand")?.textContent.trim(),tab:active.dataset.tab,mode,
       teamMode:!!state.team?.enabled,teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
-      effortRow:!!document.getElementById("swarm-efforts")?.offsetHeight,effortCount:document.querySelectorAll("#swarm-efforts b").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
+      teamBees:document.querySelectorAll("#sw-team .tm-person img.tm-bee").length,effortRow:!!document.querySelector(".tm-effort")?.offsetHeight,effortCount:document.querySelectorAll(".tm-effort").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
     const str=JSON.stringify(data); if(str===lastView)return;
     lastView=str;
     rpc("ui/update-model-context",{structuredContent:data}).catch(()=>{});
@@ -53,13 +53,16 @@
       const action=get('codex-expand');
       if(action){
         const expanded=mode==="fullscreen";
-        action.title=expanded?"收起侧栏":"打开侧栏";
+        action.title=expanded?"收起侧边栏":"打开侧边栏";
+        action.querySelector("span").textContent=action.title;
+        action.setAttribute("aria-expanded",String(expanded));
         action.setAttribute("aria-label",action.title);
-        action.querySelector("path").setAttribute("d",expanded?"M2 6h4V2m8 8h-4v4M6 6 2 2m8 8 4 4":"M6 2H2v4m8 8h4v-4M2 2l5 5m7 7L9 9");
+        action.querySelector("path").setAttribute("d",expanded?"M9.5 2v12M4 6l2 2-2 2":"M9.5 2v12M6 6 4 8l2 2");
       }
     }
   }
   function update(d) {
+    d=window.SwarmIdentity.project(d);
     const send=async text=>{
       const ack=await rpc("ui/message",{role:"user",content:[{type:"text",text}]});
       if(ack?.isError)throw Error("未发送");
@@ -71,7 +74,6 @@
     if(d.after===0&&state.last>0&&d.total<state.last){state.posts=[];state.last=0}
     if(d.after>state.last)throw Error("缺少较早的消息");
     for(const post of d.posts)if(post.seq>state.last){state.posts.push(post);state.last=post.seq}
-    window.SwarmEffort.render(d.members);
     state.team=d.team;window.SwarmTeam.render(d,send);
     state.members=d.members;state.title=d.title;state.project=d.project;state.archived=!!d.archived;
     const mark=JSON.stringify([state.members,state.title,state.last,state.archived,d.team?.revision]);
@@ -147,13 +149,13 @@
     if(!member)return;
     const box=get("codex-person");
     if(!box||box.open)return;
-    label=member.name;
-    get("codex-name").textContent=(member.display_name?member.display_name+"  ":"")+"@"+label;
+    label=member.name;route=member.route;
+    get("codex-name").textContent="@"+label;
     get("codex-model").textContent=window.SwarmEffort.model(member);
     get("codex-body").value="";
     get("codex-error").textContent="";
     const history=get("codex-history");history.replaceChildren();
-    if(member.display_name){const task=document.createElement("p");task.textContent=member.task;history.append(task)}
+    if(member.task&&member.task!==member.workspace){const task=document.createElement("p");task.textContent=member.task;history.append(task)}
     for(const p of state.posts.filter(p=>p.sender===label||p.to?.includes(label)||p.to?.includes("all")).slice(-80)){
       const row=document.createElement("div"),who=document.createElement("strong"),body=document.createElement("div");
       who.textContent=p.sender+"  #"+p.seq;body.textContent=p.body;
@@ -163,13 +165,16 @@
     box.showModal();history.scrollTop=history.scrollHeight;
   }
   document.addEventListener("DOMContentLoaded",()=>{
-    get("codex-expand").addEventListener("click",async()=>{
+    get("codex-expand").addEventListener("click",async e=>{
+      const b=e.currentTarget;if(b.disabled)return;b.disabled=true;
       try{
         const target=mode==="fullscreen"?"inline":"fullscreen";
         const r=await rpc("ui/request-display-mode",{mode:target});
         if(r.mode!==target)throw Error("当前客户端未切换显示模式");
-        theme({displayMode:r.mode});lastSeen=0;
-      }catch(e){notice(e.message)}
+        theme({displayMode:r.mode});lastSeen=0;reportView();
+        // Report the new placement now without skipping the next feed tick.
+        if(state.room){await sync();lastSeen=0}
+      }catch(e){notice(e.message)}finally{b.disabled=false}
     });
     get("codex-close").onclick=()=>get("codex-person").close();
     get("codex-form").addEventListener("submit",async e=>{
@@ -181,13 +186,13 @@
           const ack=await rpc("ui/message",{role:"user",content:[{type:"text",text}]});
           if(ack?.isError)throw Error("主会话未接受该消息");
         }else{
-          const out=value(await rpc("tools/call",{name:"direct_message",arguments:{room:state.room,name:label,text}}));
+          const out=value(await rpc("tools/call",{name:"direct_message",arguments:{room:state.room,name:route,text}}));
           if(!["steered","started"].includes(out.delivery))throw Error("无法确认送达");
         }
         get("codex-person").close();notice("已转交 @"+label);
       }catch(e){get("codex-error").textContent=e.message}finally{send.disabled=false}
     });
-    window.SwarmEffort.render(state.members);theme({displayMode:mode});
+    theme({displayMode:mode});
   });
   window.addEventListener("message",event=>{
     if(event.source!==parent||event.data?.jsonrpc!=="2.0")return;

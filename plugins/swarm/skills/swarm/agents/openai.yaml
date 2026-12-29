@@ -1,7 +1,7 @@
 interface:
   display_name: "蜂群 · Swarm"
-  short_description: "团队模式保留固定成员，按小组分工，跨轮次自动交接和复验"
-  default_prompt: "用 $swarm 开启团队模式，按目标分工，在本对话里复用原班成员持续协作。"
+  short_description: "默认持续团队，成员共用英文名与蜜蜂头像，正文一键打开侧边栏"
+  default_prompt: "用 $swarm 按目标分工，在本对话里复用原班成员持续协作。"
   brand_color: "#B1780D"
 policy:
   allow_implicit_invocation: true

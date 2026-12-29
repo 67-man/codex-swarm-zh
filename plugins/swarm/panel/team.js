@@ -1,135 +1,237 @@
-// Shared team roster. Keep user text out of markup and routing identifiers.
+// One address, one bee. Only presentation fields change case, never message bodies.
 (() => {
-  const style = document.createElement("style");
-  style.textContent = `
-  #sw-team{--tm-fg:var(--sw-fg,var(--fg,currentColor));--tm-muted:var(--sw-fg-muted,var(--muted,#777));
-    --tm-line:var(--sw-border,var(--line,#8884));--tm-wash:color-mix(in srgb,var(--tm-fg) 4%,transparent);
-    display:flex;flex-direction:column;gap:7px;min-width:0;flex:none;padding-block:3px;
-    color:var(--tm-fg);font:12px/1.4 var(--sw-font,inherit);container-type:inline-size}
+  "use strict";
+  function project(d) {
+    if (!Array.isArray(d?.members)) return d;
+    const names=new Map(d.members.map(m=>[m.name,
+      m.name!=="coordinator" && m.display_name?.toLowerCase()===m.name ? m.display_name : m.name]));
+    const view=n=>names.get(n)??n;
+    const person=m=>({...m,route:m.route??m.name,name:view(m.name),display_name:view(m.name)});
+    const team=d.team;
+    return {...d,members:d.members.map(person),posts:(d.posts??[]).map(p=>({
+      ...p,sender:view(p.sender),to:(p.to??[]).map(view)
+    })),team:team&&{...team,roster:team.roster.map(person),
+      groups:team.groups.map(g=>({...g,members:g.members.map(view)})),
+      tasks:team.tasks.map(j=>({...j,owner:view(j.owner)}))}};
+  }
+  // Locally installed hive artwork takes precedence. The basic renderer
+  // uses a self-contained pixel icon with an identity-stable accent.
+  function beeSrc(n){
+    if(window.SwarmHive?.beeSrc)return window.SwarmHive.beeSrc(n);
+    const leader=n==="coordinator";
+    let h=0; for(const ch of n)h=((h*31)+ch.charCodeAt(0))>>>0;
+    const color=leader?"#f0a52e":["#7295ff","#23bc9a","#e381a7","#a28bef","#f2794b","#44b3db","#876cde"][h%7];
+    const crown=leader?'<path fill="#efa321" d="M4 2h2v1h1V1h2v2h1V2h2v3H4z"/>':"";
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 18" shape-rendering="crispEdges">'+
+      '<path fill="#a2d4ee" d="M9 8V4h3V3h2v4l2-3h4v3h-2v2H9z"/>'+crown+
+      '<path fill="#493623" d="M3 6h11v1h3v2h2v2h2v1h-2v2h-3v1h-2v1H5v-1H3v-2H1V8h2z"/>'+
+      '<path fill="#ffcb46" d="M4 7h5v7H4v-1H3V8h1zm8 1h2v7h-2zm4 1h1v4h-1z"/>'+
+      '<path fill="#392a28" d="M4 9h1v2H4zm3 0h1v2H7z"/><path fill="'+color+'" d="M8 7h3v8H8z"/></svg>';
+    return "data:image/svg+xml,"+encodeURIComponent(svg);
+  }
+  window.SwarmIdentity=Object.freeze({project,beeSrc});
+  const style=document.createElement("style");
+  style.textContent=`
+  #sw-team{--ink:var(--sw-fg,var(--fg,currentColor));--hint:var(--sw-fg-muted,var(--muted,#777));
+    --rule:var(--sw-line,var(--line,#8884));--paper:var(--sw-card,var(--bg,Canvas));
+    --wash:color-mix(in srgb,var(--ink) 4%,transparent);color:var(--ink);
+    min-width:0;flex:none;padding-block:5px 2px;container-type:inline-size;position:relative;z-index:2;
+    font-size:12px;line-height:1.45}
   #sw-team[hidden],#sw-team [hidden]{display:none!important}
-  #sw-team .tm-top,#sw-team .tm-groups,#sw-team .tm-who{display:flex;align-items:center;gap:6px;min-width:0}
-  #sw-team .tm-top{flex-wrap:wrap;font-size:12px}
-  #sw-team button{display:inline-flex;align-items:center;background:transparent;border:1px solid transparent;
-    padding:3px 7px;color:var(--tm-muted);border-radius:7px;cursor:pointer;font:inherit;font-size:12px;line-height:1.4;min-width:0}
-  #sw-team button:hover,#sw-team button[aria-pressed=true]{background:var(--tm-wash);color:var(--tm-fg);border-color:var(--tm-line)}
-  #sw-team button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
-  #sw-team .tm-summary{margin-right:auto;color:var(--tm-muted);font-variant-numeric:tabular-nums}
-  #sw-team .tm-names{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(142px,100%),1fr));gap:6px;
-    max-height:min(29vh,225px);overflow:auto;scrollbar-width:thin;min-width:0}
-  #sw-team button.tm-person{display:block;text-align:left;min-width:0;padding:7px 9px;border-color:var(--tm-line);
-    background:var(--tm-wash);border-radius:10px;white-space:normal}
-  #sw-team button.tm-person:hover{border-color:var(--tm-muted)}
-  #sw-team .tm-name{color:var(--tm-fg);font-weight:600;font-size:13px;white-space:nowrap}
-  #sw-team .tm-status{font-size:11px;margin-left:auto;white-space:nowrap}
-  #sw-team .tm-status:before{content:"";background:currentColor;width:6px;height:6px;display:inline-block;border-radius:50%;margin-right:4px;vertical-align:1px}
-  #sw-team .tm-status[data-state=working]{color:light-dark(#187556,#77d8b0)}
-  #sw-team .tm-status[data-state=review],#sw-team .tm-status[data-state=blocked]{color:light-dark(#9c551a,#f6b46b)}
-  #sw-team .tm-task{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
-    white-space:normal;overflow-wrap:anywhere;margin-top:3px;line-height:1.45}
-  #sw-team .tm-groups{overflow:auto;scrollbar-width:thin}
-  #sw-team .tm-groups button{flex:none;white-space:nowrap}
-  #sw-team .tm-dot{font-size:10px;color:var(--tm-muted);font-weight:400}
-  #sw-team .tm-detail{padding:7px 9px;border-left:2px solid var(--tm-line);color:var(--tm-muted);max-height:100px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
-  #sw-team .tm-note{color:var(--tm-muted);overflow-wrap:anywhere;font-size:12px}
-  #sw-team .tm-empty{font-size:13px;padding:10px 0}
-  @container (max-width:330px){#sw-team .tm-names{grid-template-columns:repeat(2,minmax(0,1fr))}#sw-team button.tm-person{padding:6px}}
+  #sw-team *{box-sizing:border-box}
+  #sw-team button,#sw-team summary{display:inline-flex;align-items:center;gap:5px;background:none;
+    color:var(--hint);padding:4px 6px;border:0;border-radius:7px;cursor:pointer;font:inherit;
+    min-width:0;line-height:1.4;white-space:nowrap}
+  #sw-team :is(button,summary):hover,#sw-team button[aria-pressed=true],#sw-team details[open]>summary{
+    background:var(--wash);color:var(--ink)}
+  #sw-team :is(button,summary):focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+  #sw-team .tm-top,#sw-team .tm-who{display:flex;align-items:center;gap:6px;min-width:0}
+  #sw-team .tm-top{min-height:24px;color:var(--hint)}
+  #sw-team .tm-fold{font-weight:600;color:var(--ink);padding-left:0}
+  #sw-team .tm-fold:before{content:"";width:5px;height:5px;border-right:1.5px solid currentColor;
+    border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin:0 4px 3px 3px}
+  #sw-team .tm-fold[aria-expanded=false]:before{transform:rotate(-45deg);margin-bottom:0}
+  #sw-team .tm-summary{font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+  #sw-team .tm-menu{margin-left:auto;position:relative}
+  #sw-team summary{list-style:none;font-weight:600;letter-spacing:1px;padding:2px 7px}
+  #sw-team summary::-webkit-details-marker{display:none}
+  #sw-team .tm-actions{position:absolute;right:0;top:calc(100% + 3px);z-index:6;display:grid;min-width:125px;
+    width:max-content;max-width:min(220px,90cqw);max-height:38vh;overflow:auto;background:var(--paper);
+    border:1px solid var(--rule);padding:4px;border-radius:11px;box-shadow:0 6px 22px #0002}
+  #sw-team .tm-actions button{color:var(--ink);padding:6px 9px;text-align:left;white-space:normal;overflow-wrap:anywhere}
+  #sw-team .tm-actions .tm-close{color:var(--sw-error,var(--warn,#bd4949))}
+  #sw-team .tm-groups{display:grid;padding-bottom:4px;margin-bottom:4px;border-bottom:1px solid var(--rule)}
+  #sw-team .tm-names{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));
+    gap:6px;max-height:min(33vh,192px);overflow:auto;scrollbar-width:thin;min-width:0;margin-top:5px}
+  #sw-team button.tm-card{display:grid;grid-template-columns:32px minmax(0,1fr);gap:8px;align-items:center;
+    padding:8px 9px;min-width:0;background:var(--wash);border-radius:11px;text-align:left}
+  #sw-team button.tm-card:is(:hover,[aria-pressed=true]){box-shadow:inset 0 0 0 1px var(--rule);background:color-mix(in srgb,var(--ink) 7%,transparent)}
+  #sw-team .tm-face{display:grid;place-items:center;position:relative;width:32px;height:32px}
+  #sw-team .tm-bee{display:block;width:32px;height:auto;image-rendering:pixelated;object-fit:contain}
+  #sw-team .tm-dot{position:absolute;right:0;bottom:0;background:#93999e;width:7px;height:7px;border-radius:50%;
+    box-shadow:0 0 0 1.5px var(--paper)}
+  #sw-team [data-state=working] .tm-dot{background:#24ad7e}
+  #sw-team [data-state=queued] .tm-dot{background:#6496e6}
+  #sw-team :is([data-state=blocked],[data-state=review]) .tm-dot{background:#ee914a}
+  #sw-team .tm-copy{display:grid;min-width:0;gap:2px}
+  #sw-team .tm-name{color:var(--ink);font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis}
+  #sw-team .tm-effort{font-size:11px;margin-left:auto;color:var(--hint);flex:none}
+  #sw-team .tm-task{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--hint)}
+  #sw-team .tm-detail{padding:8px 4px 3px;color:var(--hint);max-height:110px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+  #sw-team .tm-note{color:var(--hint);overflow-wrap:anywhere;padding-top:3px}
+  #sw-team .tm-empty{margin-right:auto}
+  @container (min-width:650px){
+    #sw-team .tm-names.tm-four{grid-template-columns:minmax(182px,1.12fr) repeat(3,minmax(0,1fr))}
+    #sw-team .tm-four .tm-task{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
+    #sw-team .tm-four .tm-card{align-items:start}
+    #sw-team .tm-four .tm-face{margin-top:2px}}
+  @container (min-width:486px) and (max-width:649px){
+    #sw-team .tm-names.tm-four{grid-template-columns:repeat(2,minmax(0,1fr))}
+    #sw-team .tm-names.tm-three{grid-template-columns:minmax(176px,1.1fr) repeat(2,minmax(0,1fr))}}
+  @container (min-width:206px) and (max-width:485px){#sw-team .tm-names:not(.tm-single){grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @container (max-width:362px){
+    #sw-team button.tm-card{padding:7px;gap:5px;grid-template-columns:26px minmax(0,1fr)}
+    #sw-team .tm-name{font-size:12px}
+    #sw-team .tm-bee,#sw-team .tm-face{width:26px;height:23px}
+    #sw-team .tm-who{gap:3px}}
+  @container (min-width:206px) and (max-width:321px){
+    #sw-team .tm-names:not(.tm-single) .tm-card{display:grid;grid-template-columns:minmax(0,1fr) auto;
+      grid-template-rows:22px auto;gap:3px;padding:6px 7px;position:relative}
+    #sw-team .tm-names:not(.tm-single) :is(.tm-copy,.tm-who){display:contents}
+    #sw-team .tm-names:not(.tm-single) .tm-face{position:absolute;top:5px;left:6px}
+    #sw-team .tm-names:not(.tm-single) .tm-name{grid-area:1/1/2/3;padding-left:29px}
+    #sw-team .tm-names:not(.tm-single) .tm-task{grid-area:2/1;font-size:11px}
+    #sw-team .tm-names:not(.tm-single) .tm-effort{grid-area:2/2;font-size:11px}
+    #sw-team .tm-names:not(.tm-single) .tm-long{display:none}}
+  @container (max-width:236px){
+    #sw-team .tm-names:not(.tm-single) .tm-name{font-size:11px;padding-left:25px;letter-spacing:-.15px}
+    #sw-team .tm-names:not(.tm-single) :is(.tm-bee,.tm-face){width:22px;height:20px}}
   `;
   document.head.append(style);
-  const el = (tag,cls,text) => {
-    const x=document.createElement(tag); x.className=cls;
+  function el(tag,cls,text){
+    const x=document.createElement(tag);x.className=cls;
     if(text!==undefined)x.textContent=text;
     return x;
-  };
+  }
   function btn(text,action,cls=""){
     const b=el("button",cls,text); b.type="button";
-    b.addEventListener("click",action); return b;
+    b.addEventListener("click",action);return b;
   }
-  let folded=false, selected="", detail="", previous="", lastRoom="";
-  let root=null, status="";
-  function render(d,send) {
-    const anchor=document.getElementById("swarm-efforts")||document.querySelector(".header-row,main > header");
+  let folded=false,selected="",detail="",previous="",lastRoom="",root=null,status="",lastRevision;
+  const menu=()=>root?.querySelector(".tm-menu[open]");
+  document.addEventListener("click",e=>{const m=menu();if(m&&!m.contains(e.target))m.open=false});
+  document.addEventListener("keydown",e=>{
+    const m=menu();if(m&&e.key==="Escape"){m.open=false;m.querySelector("summary").focus();e.preventDefault()}
+  });
+  function render(d,send){
+    const anchor=document.querySelector(".header-row,main > header");
     if(!anchor)return;
     if(lastRoom!==d.room){lastRoom=d.room;selected="";detail="";folded=false;status="";previous=""}
     if(!root||!root.isConnected){
-      root=el("section",""); root.id="sw-team";root.setAttribute("aria-label","团队模式");
-      anchor.after(root); previous="";
+      root=el("section","");root.id="sw-team";root.setAttribute("aria-label","蜂群成员");
+      anchor.after(root);previous="";
     }
-    const team=d.team;
-    const disabled=!!d.archived || !!team?.closed_at_ms;
-    root.hidden=!team && !d.empty && disabled;
-    if(root.hidden){previous="";return}
-    const mark=JSON.stringify([d.room,disabled,d.empty,team?.revision,team?.roster,folded,selected,detail,status]);
+    const team=d.team,disabled=!!d.archived||!!team?.closed_at_ms;
+    if(lastRevision!==team?.revision){lastRevision=team?.revision;status=""}
+    const members=d.members.filter(m=>m.status!=="retired");
+    const people=team?.roster??members.map(m=>({...m,instance_id:m.agent_id||m.name,state:m.status==="active"?"working":m.status}));
+    const mark=JSON.stringify([d.room,disabled,d.empty,d.title,team?.revision,team?.paused,team?.groups,people,
+      members.map(m=>[m.name,m.effort,m.reported_effort,m.model]),folded,selected,detail,status,!!window.SwarmHive?.beeSrc]);
     if(previous===mark)return;
     previous=mark;
-    const top=el("div","tm-top");
     const refresh=()=>render(d,send);
-    const ask=async (e,text)=>{
+    const ask=async(e,text)=>{
       const button=e.currentTarget;
       if(button.disabled)return;
       if(!send){status="请在当前会话发送「"+text+"」";refresh();return}
       button.disabled=true;
-      try{await send("$swarm "+text+(d.room?" [room "+d.room+"]":""));status="已交给主 Agent，等待更新"}
-      catch{status="请在当前会话发送「"+text+"」"}
+      try{await send("$swarm "+text+(d.room?" [room "+d.room+"]":""));if(previous===mark)status="请求已发送"}
+      catch{if(previous===mark)status="请在当前会话发送「"+text+"」"}
       if(previous===mark)refresh();
     };
+    const restore=root.querySelector(".tm-names")?.scrollTop||0;
+    const top=el("div","tm-top");
     root.replaceChildren(top);
-    if(!team){
-      if(d.empty)top.append(el("strong","tm-empty","本对话还没有团队"));
-      top.append(btn("开启团队模式",e=>ask(e,"开启团队模式，按当前目标分工并保留这支团队。")));
-      if(status)root.append(el("div","tm-note",status));
-      return;
+    const start=()=>btn("开启团队模式",e=>ask(e,"开启团队模式，按当前目标分工并保留这支团队。"));
+    if(d.empty){
+      top.append(el("span","tm-empty","本对话还没有团队"),start());
+      if(status)root.append(el("div","tm-note",status));return;
     }
-    const people=team.roster;
-    top.append(el("strong","",disabled?"团队记录":team.paused?"团队 · 已暂停":"团队模式"),
-      el("span","tm-summary",people.length+" 人 · "+team.tasks.filter(j=>j.state==="running").length+" 执行中 · "+team.tasks.filter(j=>j.state==="queued").length+" 待办"));
-    if(!disabled){
-      top.append(btn(team.paused?"继续":"暂停",e=>ask(e,team.paused?"检查队列并继续原团队。":"暂停团队后续派工，保留当前进度。")));
-      top.append(btn("关闭团队",e=>{
-        if(e.currentTarget.dataset.confirm!=="yes"){
-          e.currentTarget.textContent="确认关闭";e.currentTarget.dataset.confirm="yes";return;
-        }
-        ask(e,"关闭本对话的团队模式，保留历史，不打断进行中的成员。");
-      }));
-    }
-    top.append(btn(folded?"展开":"收起",()=>{folded=!folded;refresh()}));
-    if(status){const msg=el("div","tm-note",status);msg.setAttribute("role","status");root.append(msg)}
-    if(folded)return;
-    if(!team.groups.some(g=>g.name===selected))selected="";
-    if(team.groups.length){
-      const groups=el("div","tm-groups");
-      for(const g of [{name:"",members:people},...team.groups]){
-        const b=btn((g.name||"全队")+" "+g.members.length,()=>{selected=g.name;detail="";refresh()});
-        b.setAttribute("aria-pressed",String(g.name===selected));groups.append(b);
-      }
-      root.append(groups);
-    }
-    const chosen=team.groups.find(g=>g.name===selected);
-    const grid=el("div","tm-names");
+    if(!team?.groups.some(g=>g.name===selected))selected="";
+    const chosen=team?.groups.find(g=>g.name===selected);
     const visible=people.filter(m=>!chosen||chosen.members.includes(m.name));
+    const running=visible.filter(m=>m.state==="working"&&m.name!=="coordinator").length;
+    const queued=team?.tasks.filter(j=>j.state==="queued"&&visible.some(m=>m.name===j.owner)).length;
+    const fold=btn(disabled?"历史记录":team?.paused?"团队已暂停":team?"团队模式":"临时蜂群",
+      ()=>{folded=!folded;refresh();root.querySelector(".tm-fold").focus()},"tm-fold");
+    fold.setAttribute("aria-expanded",String(!folded));fold.title=folded?"展开成员":"收起成员";top.append(fold);
+    const summary=[chosen?.name,visible.length+" 人",!disabled&&running&&running+" 人工作中",
+      !disabled&&queued&&queued+" 项待办"].filter(Boolean).join(" · ");
+    top.append(el("span","tm-summary",summary));
+    if(!team&&!disabled)top.append(start());
+    if(team&&(!disabled||team.groups.length)){
+      const options=el("details","tm-menu"),toggle=el("summary","","···");
+      toggle.title="管理团队";toggle.setAttribute("aria-label","管理团队");
+      const actions=el("div","tm-actions");options.append(toggle,actions);top.append(options);
+      if(team.groups.length){
+        const groups=el("div","tm-groups");
+        for(const g of [{name:"",members:people},...team.groups]){
+          const b=btn((g.name||"全队")+" · "+g.members.length+" 人",()=>{
+            selected=g.name;detail="";folded=false;refresh();root.querySelector("summary")?.focus()
+          });
+          b.setAttribute("aria-pressed",String(g.name===selected));groups.append(b);
+        }
+        actions.append(groups);
+      }
+      if(!disabled){
+        const close=btn("关闭团队",e=>{
+          if(close.dataset.confirm!=="yes"){
+            close.textContent="确认关闭";close.dataset.confirm="yes";return;
+          }
+          ask(e,"关闭本对话的团队模式，保留历史，不打断进行中的成员。");
+        },"tm-close");
+        options.addEventListener("toggle",()=>{if(!options.open){close.textContent="关闭团队";delete close.dataset.confirm}});
+        actions.append(btn(team.paused?"继续派工":"暂停派工",e=>ask(e,team.paused?"检查队列并继续原团队。":"暂停团队后续派工，保留当前进度。")),close);
+      }
+    }
+    if(status){const msg=el("div","tm-note",status);msg.setAttribute("role","status");root.append(msg)}
+    if(folded||!visible.length)return;
+    const grid=el("div","tm-names "+(["","tm-single","tm-pair","tm-three","tm-four"][visible.length]||""));
+    let lines=null;
     for(const m of visible){
-      const person=btn("",()=>{detail=detail===m.instance_id?"":m.instance_id;refresh()},"tm-person");
-      person.setAttribute("aria-pressed",String(detail===m.instance_id));
-      const who=el("span","tm-who"), name=el("span","tm-name",m.display_name);
+      const model=members.find(x=>x.name===m.name)??m;
+      const address=m.name,id=m.instance_id;
       const state=disabled?"closed":m.state;
-      const active=el("span","tm-status",({standby:"待命",working:"工作中",blocked:"受阻",review:"待核对",queued:"已安排",closed:"已归档"})[state]||"待命");
-      active.dataset.state=state;
-      who.append(name);
-      if(m.name==="coordinator")who.append(el("span","tm-dot","主"));
-      who.append(active);
-      person.title=m.display_name+"  @"+m.name+"\n"+m.task;
-      person.append(who,el("span","tm-task",m.task||m.responsibility));
-      grid.append(person);
+      const statusText=({standby:"待命",working:"工作中",blocked:"受阻",review:"待核对",queued:"已安排",closed:"已归档"})[state]||"待命";
+      const task=(m.task===d.title&&address==="coordinator"?m.responsibility||"分工、整合与验收":
+        m.task&&m.task!==model.workspace?m.task:m.responsibility)||"等待分工";
+      const card=btn("",()=>{detail=detail===id?"":id;refresh();
+        Array.from(root.querySelectorAll(".tm-card")).find(b=>b.dataset.member===address)?.focus({preventScroll:true})
+      },"tm-card "+(team?"tm-person":"tm-regular"));
+      card.dataset.member=address;card.dataset.state=state;
+      card.setAttribute("aria-pressed",String(detail===id));
+      const face=el("span","tm-face"),img=el("img","tm-bee");
+      img.alt="";img.src=beeSrc(address);img.width=32;img.height=26;
+      const dot=el("span","tm-dot");dot.title=statusText;face.append(img,dot);
+      const copy=el("span","tm-copy"),who=el("span","tm-who");
+      const level=window.SwarmEffort.compact(model);
+      const effort=el("span","tm-effort",level);effort.title=window.SwarmEffort.model(model);
+      if(level.startsWith("持续 "))effort.replaceChildren(el("span","tm-long","持续 "),level.slice(3));
+      const activity=["blocked","review"].includes(state)?statusText+" · "+task:task;
+      who.append(el("span","tm-name",address),effort);
+      copy.append(who,el("span","tm-task",activity));card.append(face,copy);
+      card.title="@"+address+" · "+statusText+"\n"+task+"\n"+effort.title;
+      card.setAttribute("aria-label",card.title);grid.append(card);
+      if(detail===id){
+        lines=["@"+address+" · "+statusText+" · "+effort.title,task];
+        if(m.responsibility&&task!==m.responsibility)lines.push("长期职责 · "+m.responsibility);
+        for(const j of team?.tasks??[])if(j.owner===address&&j.state==="queued")
+          lines.push("待办 T"+j.id+" · "+j.text+(j.after.length?"（等待 "+j.after.map(n=>"T"+n).join("、")+"）":""));
+        if(m.last_error_code)lines.push("受阻 · "+m.last_error_code);
+      }
     }
-    root.append(grid);
-    const current=visible.find(m=>m.instance_id===detail);
-    if(current){
-      const lines=[current.display_name+"  @"+current.name,current.task];
-      if(current.task!==current.responsibility)lines.push("长期职责 · "+current.responsibility);
-      for(const j of team.tasks.filter(j=>j.owner===current.name&&j.state==="queued"))
-        lines.push("待办 T"+j.id+" · "+j.text+(j.after.length?"（等待 "+j.after.map(n=>"T"+n).join("、")+"）":""));
-      if(current.last_error_code)lines.push("受阻 · "+current.last_error_code);
-      root.append(el("div","tm-detail",lines.join("\n")));
-    }
+    root.append(grid);grid.scrollTop=restore;
+    if(lines)root.append(el("div","tm-detail",lines.join("\n")));
   }
   window.SwarmTeam=Object.freeze({render});
 })();

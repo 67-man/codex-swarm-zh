@@ -1227,6 +1227,16 @@ export class SwarmStore {
     return row?.full_brief_text ?? null;
   }
 
+  public initialBrief(swarmId:string, instanceId:string):string | null {
+    const row=this.db.prepare(
+      `SELECT coalesce(m.full_brief_text,m.body_text) AS text
+       FROM message_mentions mm JOIN messages m ON m.swarm_id=mm.swarm_id AND m.seq=mm.seq
+       WHERE mm.swarm_id=? AND mm.target_instance_id=? AND m.kind='brief'
+       ORDER BY mm.seq LIMIT 1`
+    ).get(swarmId,instanceId) as {text:string} | undefined;
+    return row?.text ?? null;
+  }
+
   public listBoardMessages(swarmId: string): BoardMessageRecord[] {
     const rows = this.db.prepare("SELECT * FROM messages WHERE swarm_id=? ORDER BY seq ASC").all(swarmId) as SqlRow[];
     return rows.map((r) => rowToMessage(r, true));

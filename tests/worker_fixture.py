@@ -66,7 +66,7 @@ enabled = false
             rpc("initialize",protocolVersion="2025-11-25")
             print('tools',[t['name'] for t in rpc("tools/list")['tools']],flush=True)
             assert 'ui/initialize' in rpc('resources/read',uri=rpc('resources/list')['resources'][0]['uri'])['contents'][0]['text']
-            room=call('open_board',project=str(project),title='fixture',model='gpt-6.3-astra',coordinator_effort='persistent')['room']
+            room=call('open_board',project=str(project),title='fixture',team_mode=False,model='gpt-6.3-astra',coordinator_effort='persistent')['room']
             team=[dict(name=n,brief='Test posting',sandbox='read-only') for n in ['alpha']]
             try:call('swarm',action='add',members=team)
             except ValueError as e:assert 'PANEL_NOT_CONNECTED' in str(e)

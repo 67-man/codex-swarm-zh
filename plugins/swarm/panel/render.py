@@ -29,7 +29,15 @@ for name in ['styles.css','hive.css']:
 for name in ['gif.js','hive.js','app.js']:
     change('<script src="/'+name+'"></script>',js(get(name),name))
 change('</head>',"""<style data-source="codex-only">
-#codex-expand{flex:none;width:22px;height:22px}
+.header{padding-top:10px}
+.header-row{gap:9px}
+#codex-expand{display:inline-flex;align-items:center;justify-content:center;flex:none;gap:5px;
+  height:28px;width:auto;padding:0 9px;white-space:nowrap;color:var(--sw-fg);font:500 12px/1 var(--sw-font);
+  border:1px solid var(--sw-line);border-radius:8px;background:var(--sw-bg)}
+#codex-expand:hover{background:var(--sw-hover)}
+#codex-expand .icon{height:15px;width:15px;stroke:currentColor;stroke-width:1.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+@media(max-width:360px){.header-row{gap:6px}#live-label{display:none}#codex-expand{padding:0 7px}}
+@media(max-width:240px){.header-row{flex-wrap:wrap}.swarm-title{flex-basis:70%}#codex-expand{margin-left:auto}}
 #codex-person{color:var(--sw-fg);background:var(--sw-card);width:min(88vw,480px);border:1px solid var(--sw-card-border);border-radius:12px;box-shadow:0 8px 44px #0002;padding:16px;font:13px/1.5 var(--sw-font)}
 #codex-person::backdrop{background:#0004}
 #codex-person header,#codex-person footer{display:flex;align-items:center;gap:8px}
@@ -41,7 +49,7 @@ change('</head>',"""<style data-source="codex-only">
 #codex-error{color:var(--sw-error)}
 </style></head>""")
 change('</span>\n      </div>\n      <div id="swarm-meta"',"""</span>
-        <button type="button" id="codex-expand" class="icon-btn" title="打开侧栏" aria-label="打开侧栏"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4m8 8h4v-4M2 2l5 5m7 7L9 9"/></svg></button>
+        <button type="button" id="codex-expand" class="icon-btn" title="打开侧边栏" aria-label="打开侧边栏" aria-expanded="false"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M9.5 2v12M6 6 4 8l2 2"/></svg><span>打开侧边栏</span></button>
       </div>
       <div id="swarm-meta" """.rstrip())
 change('</body>',"""<dialog id="codex-person" aria-labelledby="codex-name">

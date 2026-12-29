@@ -111,21 +111,26 @@ enabled = false
                                str([m["last_error_code"] for m in d["roster"]]))
         try:
             with session() as call:
-                board=call("open_board",project=str(project),title="持续团队测试",team_mode=True,model="gpt-6.3-astra",coordinator_effort="persistent")
+                board=call("open_board",project=str(project),title="持续团队测试",model="gpt-6.3-astra",coordinator_effort="persistent")
                 room=board['room']
                 assert board['team']['enabled']
                 # Test-only simulated host, the database and model are disposable.
                 call('view_state',room=room,mode="fullscreen")
-                call('swarm',action='title',plan={'goal':{'title':'交付'},'tasks':{'alpha':'界面','beta':'逻辑','verifier':'复核'}})
-                call('swarm',action='add',members=[dict(name=n,brief='Initial check',sandbox='read-only') for n in ('alpha','beta','verifier')])
+                call('swarm',action='title',plan={'goal':{'title':'交付'},'tasks':{'alice':'界面','ben':'逻辑','charlie':'复核'}})
+                call('swarm',action='add',members=[dict(brief='Initial check',verifier=i==2,sandbox='read-only') for i in range(3)])
                 first=settle(call,0)
                 ids=roster(first)
-                assert len(ids)==4 and len({m[0] for m in ids})==4
-                change(call,'organize',groups=[dict(name="开发",members=["alpha","beta"]),dict(name="验收",members=["verifier"])])
-                change(call,'assign',tasks=[dict(group="开发",text="检查各自模块"),dict(member="verifier",text="复验两份结果",after=[1]),dict(member='alpha',text='核对集成版本',after=[2])])
+                assert [m[0] for m in ids]==["Alice","Ben","Charlie","coordinator"],ids
+                view=call('team_board')
+                assert {m['name']:m['display_name'] for m in view['members']}=={m['name']:m['display_name'] for m in first['roster']}
+                assert next(m for m in view['members'] if m['name']=='charlie')['role']=='独立验证'
+                assert all('Only act within' not in p['body'] for p in view['posts'])
+                print("PASS default team, one English identity and visible assignment per worker")
+                change(call,'organize',groups=[dict(name="开发",members=["Alice","Ben"]),dict(name="验收",members=["Charlie"])])
+                change(call,'assign',tasks=[dict(group="开发",text="检查各自模块"),dict(member="Charlie",text="复验两份结果",after=[1]),dict(member='alice',text='核对集成版本',after=[2])])
                 done=settle(call,4)
                 assert ids==roster(done)
-                assert sorted(api.calls[3:5])==[('alpha',1),('beta',2)] and api.calls[5:]==[('verifier',3),('alpha',4)], api.calls
+                assert sorted(api.calls[3:5])==[('alice',1),('ben',2)] and api.calls[5:]==[('charlie',3),('alice',4)], api.calls
                 board=call('team_board')['posts']
                 assert len([p for p in board if p['kind']=='contract'])==4
                 assert len([p for p in board if p['kind']=='done'])==7
@@ -141,9 +146,9 @@ enabled = false
                 assert roster(inspect_team(call))==ids
                 assert call('team_board')['room']==room
                 assert len(api.calls)==7
-                change(call,'assign',tasks=[dict(member="beta",text="第二轮继续检查")])
+                change(call,'assign',tasks=[dict(member="Ben",text="第二轮继续检查")])
                 done=settle(call,5)
-                assert ids==roster(done) and api.calls[-1]==('beta',5)
+                assert ids==roster(done) and api.calls[-1]==('ben',5)
                 print("PASS after a full MCP and app-server restart, original thread can still post")
                 change(call,'close',confirm_close=True,expected_head_seq=done['head_seq'])
                 assert not inspect_team(call)['enabled']

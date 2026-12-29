@@ -11,6 +11,8 @@ import { resolveCodexBinary } from '../build/protocol/binary-resolver.js';
 import { workerHome } from '../build/protocol/worker-environment.js';
 import { AUTH_NOTICE, authException, authError, isWorkerAuthFailure } from '../build/shared/worker-auth.js';
 import { NativePanel } from '../build/native-panel.js';
+import {displayName,nextWorkerName} from '../build/shared/worker-name.js';
+import {parseSwarmToolInput} from '../build/mcp/tool-schemas.js';
 const project=process.cwd(),sid="77777777-3333-4444-bbbb-222222222222";
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const caller={role:"coordinator",swarmId:sid,bridgeSessionId:"test-b",codexThreadId:"test-coord",cwd:project};
@@ -150,6 +152,50 @@ test("no access to recovery from history, disconnected board or without positive
  const params={room:sid,instance_id:"member1#1",thread_id:"fixture-1",brief_seq:1};
  await assert.rejects(panel.special("resume_after_auth",params));
  await assert.rejects(panel.special("resume_after_auth",{...params,worker_auth_restored:true}),/connected board/);
+ assert.equal(calls.length,0);
+});
+
+test("automatic English worker names reserve explicit names and keep a reviewer's sandbox",async t=>{
+ const {runner,store}=suite(t,0);
+ let number=0;
+ runner.roster.deps.workspaces.prepareWorkspace=async()=>({workspacePath:project,gitBranch:null});
+ runner.workerTransport.spawnOrFork=async()=>({threadId:"bound-"+(++number)});
+ runner.workerTransport.resolveSkillInputs=async()=>[];
+ const add=members=>runner.handleSwarmTool(caller,parseSwarmToolInput({action:"add",members}));
+ const a=await add([{brief:"first",sandbox:"read-only"},{name:"Alice",brief:"custom",sandbox:"read-only"},
+   {brief:"audit",verifier:true,sandbox:"workspace-write"}]);
+ assert.deepEqual(a.added.map(m=>m.name),["ben","alice","charlie"]);
+ assert.equal(a.added.at(-1).sandbox,"read-only");
+ assert.deepEqual(a.added.map(m=>displayName(m.name)),["Ben","Alice","Charlie"]);
+ assert.equal(store.initialBrief(sid,"alice#1"),"@alice custom");
+ const router=new MentionRouter(store);
+ assert.deepEqual(router.extractMentionTokens("@Alice @alice @Charlie").names,["alice","charlie"]);
+ assert.equal(displayName("existing-alias"),"existing-alias");
+ const used=new Set(["alice","ben","charlie"]);
+ assert.equal(new Set(Array.from({length:35},()=>nextWorkerName(used))).size,35);
+ await assert.rejects(add([{name:"ALICE",brief:"invalid"}]),/already active/);
+});
+
+test("team defaults apply per conversation, keep explicit temporary rooms and history unchanged",async t=>{
+ const {runner,store,calls}=suite(t,0);
+ runner.roster.deps.workspaces.detectGitRepoRoot=async()=>null;
+ const open={project,title:"Test",model:"test-only"};
+ const lead=new NativePanel(store,runner,"own","another-thread");
+ const fresh=(await lead.special("open_board",open)).structuredContent;
+ assert.equal(fresh.team.enabled,true);assert.equal(fresh.team.roster.length,1);
+ assert.equal((await lead.special("team_mode",{action:"status"})).structuredContent.room,fresh.room);
+ await assert.rejects(lead.special("open_board",{...open,team_mode:false}),/TEAM_RETAINED/);
+ const temp=new NativePanel(store,runner,"once","one-off");
+ const one=(await temp.special("open_board",{...open,team_mode:false})).structuredContent;
+ assert(!one.team);
+ assert(!(await temp.special("open_board",{project,room:one.room})).structuredContent.team);
+ assert(!(await temp.special("team_mode",{action:"status"})).structuredContent.enabled);
+ const guest=new NativePanel(store,runner,"guest",null);
+ const read=(await guest.special("open_board",{project,room:one.room})).structuredContent;
+ assert(read.archived&&!read.team);
+ await assert.rejects(guest.special("open_board",{...open,team_mode:true}),/TEAM_ID_MISSING/);
+ assert(!(await guest.special("open_board",open)).structuredContent.team);
+ assert.equal((await temp.special("team_mode",{action:"enable",room:one.room})).structuredContent.enabled,true);
  assert.equal(calls.length,0);
 });
 

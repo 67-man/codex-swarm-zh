@@ -47,6 +47,7 @@ import {
 import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
 import { pinnedMessages } from "./board-engine.js";
+import { displayName, nextWorkerName } from "../shared/worker-name.js";
 import { isTerminalReviewConfirmation } from "./deterministic-monitor.js";
 import type {TeamInput,TeamCoordinator} from "./team-coordinator.js";
 import type { WakeupScheduler } from "./wakeup-scheduler.js";
@@ -667,6 +668,7 @@ export class RosterManager {
 
     interface ResolvedAddSpec {
       logicalName: string;
+      verifier?: boolean;
       briefText: string;
       forkSource?: string;
       workspaceMode?: WorkspaceMode;
@@ -690,10 +692,9 @@ export class RosterManager {
       }
       const seenNames = new Set<string>();
       specs = input.members.map((m) => {
-        const logicalName = m.name?.trim();
-        if (!logicalName) throw new SwarmError("INVALID_NAME", "Each member in 'members' requires a non-empty name.");
-        validateLogicalMemberName(logicalName);
-        if (seenNames.has(logicalName)) {
+        const logicalName = m.name?.trim().toLowerCase() ?? "";
+        if (m.name!==undefined) validateLogicalMemberName(logicalName);
+        if (logicalName && seenNames.has(logicalName)) {
           throw new SwarmError("NAME_ALREADY_ACTIVE", `Duplicate member name "${logicalName}" in batch add.`, { name: logicalName });
         }
         seenNames.add(logicalName);
@@ -701,6 +702,7 @@ export class RosterManager {
         if (!briefText) throw new SwarmError("INVALID_NAME", `Member "${logicalName}" in 'members' requires a non-empty brief.`);
         return {
           logicalName,
+          verifier:m.verifier,
           briefText,
           forkSource: m.fork?.trim() || undefined,
           workspaceMode: m.workspace,
@@ -762,6 +764,8 @@ export class RosterManager {
       }
       this.deps.onSwarmActivated?.(swarm.swarmId);
       const allExistingMembers = this.deps.store.listMembers(swarm.swarmId, { includeKilled: true });
+      const reserved = new Set([...allExistingMembers.map(m=>m.logicalName),...specs.map(s=>s.logicalName)]);
+      for (const spec of specs) if(!spec.logicalName) spec.logicalName=nextWorkerName(reserved);
       const pendingLeases = [...this.deps.store.listActiveOwnedPathLeases(swarm.swarmId)];
       const validatedSpecs = specs.map((item) => {
         const existingRows = allExistingMembers.filter((m) => m.logicalName === item.logicalName);
@@ -796,7 +800,7 @@ export class RosterManager {
               ? input.model_provider
               : parentMember.modelProvider;
         const effort=inheritEffort(parentMember,model,item.effort,input.effort);
-        const sandbox: SandboxMode = inferDefaultSandboxMode(item.logicalName, item.sandbox ?? input.sandbox);
+        const sandbox: SandboxMode = item.verifier ? "read-only" : inferDefaultSandboxMode(item.logicalName, item.sandbox ?? input.sandbox);
         const requestedChannels =
           item.channels && item.channels.length > 0
             ? item.channels
@@ -812,6 +816,7 @@ export class RosterManager {
 
         return {
           logicalName: item.logicalName,
+          verifier:item.verifier,
           briefText: item.briefText,
           nextGen,
           workspaceMode,
@@ -920,6 +925,7 @@ export class RosterManager {
         });
         return [{
           member: this.deps.store.getMemberByInstanceId(swarm.swarmId, member.instanceId)!,
+          verifier: item.verifier,
           briefText: item.briefText,
           briefSeq: briefRecord.seq,
           threadId
@@ -950,6 +956,7 @@ export class RosterManager {
             item.member.skills
           );
           const assignmentHeader = buildWorkerAssignmentHeader({
+            verifier:item.verifier,
             briefSeq: item.briefSeq,
             logicalName: item.member.logicalName,
             instanceId: item.member.instanceId,
@@ -965,7 +972,7 @@ export class RosterManager {
             ...skillInputs,
             {
               type: "text",
-              text: [assignmentHeader,team ? "团队固定名字："+team.names[item.member.instanceId]+"。使用 @"+item.member.logicalName+
+              text: [assignmentHeader,team ? "使用 @"+displayName(item.member.logicalName)+
                 " 收发消息，保持此身份和原线程。当前职责："+team.roles[item.member.instanceId] : "",item.briefText].filter(Boolean).join("\n\n"),
               text_elements: []
             }

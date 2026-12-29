@@ -221,7 +221,8 @@ export interface MonitorAlertRecord {
 }
 
 export interface SwarmAddMemberSpec {
-  name: string;
+  name?: string;
+  verifier?: boolean;
   brief: string;
   fork?: string;
   workspace?: WorkspaceMode;

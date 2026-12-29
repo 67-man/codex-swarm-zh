@@ -58,7 +58,7 @@ const swarmPlanSchema = z
       .strict()
       .describe("Top-level swarm goal shown on the board."),
     tasks: z
-      .record(z.string(), z.string())
+      .record(z.string().toLowerCase(), z.string())
       .optional()
       .describe("Map of { '<worker_name>': '<task description>' }. Keys MUST match worker logical names (or instance_ids) so Web UI completion tracks automatically from their [done] posts."),
     threads: z
@@ -79,7 +79,8 @@ const swarmPlanSchema = z
 
 const swarmAddMemberSchema = z
   .object({
-    name: z.string().min(1).describe("Unique worker logical name (lowercase a-z0-9_- up to 24 chars; not reserved)."),
+    name: z.string().trim().min(1).toLowerCase().optional().describe("默认省略，自动分配固定英文名 Alice、Ben、Charlie 等。指定名字时用 1–24 位英文字母、数字、短横线或下划线。"),
+    verifier: z.boolean().optional().describe("独立复核员设为 true，强制只读。无需用职能给成员命名。"),
     brief: z.string().min(1).describe("Assignment brief posted publicly on the board for this worker."),
     fork: z.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
     workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
@@ -97,9 +98,9 @@ const swarmAddMemberSchema = z
 const swarmSchema = z
   .object({
     action: swarmActionEnum.describe("Operation to perform on the swarm."),
-    name: z.string().min(1).optional().describe("Target member logical name (or base prefix when n > 1 or tasks is set). Mutually exclusive with members/names."),
-    names: z.array(z.string().min(1)).min(1).max(16).optional().describe("Batch list of target member names for action='merge' or action='kill' (1..16). Mutually exclusive with name."),
-    members: z.array(swarmAddMemberSchema).min(1).max(16).optional().describe("Batch heterogeneous member specifications to spawn in one action='add' call (1..16). Mutually exclusive with name, n, and tasks."),
+    name: z.string().min(1).toLowerCase().optional().describe("Target member logical name (or base prefix when n > 1 or tasks is set). Mutually exclusive with members/names."),
+    names: z.array(z.string().min(1).toLowerCase()).min(1).max(16).optional().describe("Batch list of target member names for action='merge' or action='kill' (1..16). Mutually exclusive with name."),
+    members: z.array(swarmAddMemberSchema).min(1).max(16).optional().describe("一次加入 1–3 名成员。默认只传 brief，省略 name 来分配固定英文名。独立复核员传 verifier=true。 Mutually exclusive with name, n, and tasks."),
     all_workers: z.boolean().optional().describe("When action='kill', terminate all active workers (or caller's descendants if called by a worker). Mutually exclusive with name and names."),
     brief: z.string().optional().describe("Assignment brief posted publicly on the board for action='add'."),
     fork: z.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
@@ -118,7 +119,7 @@ const swarmSchema = z
     cascade: z.boolean().optional().describe("When action='kill', recursively kill descendants spawned by target (default true)."),
     force: z.boolean().optional().describe("When action='kill', remove worktree/clone even if dirty or unmerged after snapshot archiving."),
     title: z.string().optional().describe("Swarm title for action='title' (coordinator only)."),
-    plan: swarmPlanSchema.optional().describe("Optional structured swarm goal and task plan for action='title' (may be called again mid-swarm to update plan). Keys in plan.tasks and entries in plan.threads[].tasks MUST match worker logical names (e.g. {'parser': 'Build parser', 'verifier': 'Adversarial QA'}) so completion tracks automatically."),
+    plan: swarmPlanSchema.optional().describe("Optional structured swarm goal and task plan for action='title' (may be called again mid-swarm to update plan). Keys in plan.tasks and entries in plan.threads[].tasks MUST match worker logical names (e.g. {'alice': 'Build parser', 'ben': 'Independent QA'}) so completion tracks automatically."),
     op: channelOpEnum.optional().describe("Channel sub-operation when action='channel'."),
     channel: z.string().min(1).optional().describe("Target channel name when action='channel'."),
     topic: z.string().optional().describe("Channel topic description when action='channel' and op='create'."),

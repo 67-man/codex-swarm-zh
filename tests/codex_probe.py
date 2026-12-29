@@ -55,7 +55,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   assert 'team_context' in json.dumps(hooks), 'UserPromptSubmit hook was not discovered'
   print("PASS native team hook discovery (trust remains user controlled)")
   result=request(6,'mcpServer/tool/call',threadId=thread,server="swarm",tool="open_board",arguments={"project":tmp,"title":"自检","model":"test"})
-  assert result["structuredContent"]["title"]=="自检"
+  assert result["structuredContent"]["title"]=="自检" and result['structuredContent']['team']['enabled']
+  assert '打开侧边栏' in text and 'SwarmIdentity' in text
   assert {"team_mode","team_board"}.issubset(status[0]["tools"])
   placer=status[0]["tools"]["team_board"]["_meta"]
   assert {"type":"thread"} in placer["openai/ui"]["entrypoints"]
@@ -65,7 +66,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   current=result['structuredContent']['room']
   def tool(i,which,name,args):
    return request(i,'mcpServer/tool/call',threadId=which,server='swarm',tool=name,arguments=args)['structuredContent']
-  enabled=tool(8,thread,'team_mode',{'action':'enable','room':current})
+  enabled=tool(8,thread,'team_mode',{'action':'status'})
   assert enabled['enabled'] and enabled['roster'][0]['thread_id']==thread
   assert "team_mode" in tool(15,thread,'team_context',{'session_id':thread})['hookSpecificOutput']['additionalContext']
   assert tool(9,thread,"team_board",{})['room']==current

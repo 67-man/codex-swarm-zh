@@ -125,6 +125,7 @@ const VERIFIER_ROLE_ADDENDUM = [
 ].join("\n");
 
 export interface WorkerAssignmentHeaderSpec {
+  verifier?: boolean;
   briefSeq: number;
   logicalName: string;
   instanceId: string;
@@ -138,7 +139,7 @@ export interface WorkerAssignmentHeaderSpec {
 }
 
 export function buildWorkerAssignmentHeader(spec: WorkerAssignmentHeaderSpec): string {
-  const isVerifierRole = DEFAULT_SANDBOX_READONLY_NAME_REGEX.test(spec.logicalName);
+  const isVerifierRole = spec.verifier || DEFAULT_SANDBOX_READONLY_NAME_REGEX.test(spec.logicalName);
   return [
     `[swarm initial assignment #${spec.briefSeq} for @${spec.logicalName}]`,
     `Identity: "${spec.logicalName}" (${spec.instanceId}) | Parent: @${spec.parentName}`,

@@ -5,8 +5,9 @@ import type {TeamState, TeamJob} from "../shared/team.js";
 import type {SwarmStore} from "../store/swarm-store.js";
 import type {WakeupScheduler} from "./wakeup-scheduler.js";
 import {authBlocked} from "../shared/worker-auth.js";
+import {displayName} from "../shared/worker-name.js";
 
-const name = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/);
+const name = z.string().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/);
 const label = z.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
 const group = z.strictObject({name:label,members:z.array(name).min(1).max(16)});
 const assignment = z.strictObject({
@@ -23,7 +24,6 @@ export const teamInput = z.strictObject({
   expected_head_seq:z.number().int().nonnegative().optional(), confirm_close:z.literal(true).optional()
 });
 export type TeamInput = z.infer<typeof teamInput>;
-const fixedNames = ["星野","青禾","林川","小满","云帆","知夏","明澈","远舟","南星","安然","秋白","阿岚","小溪","初阳","清越","松言"];
 const terminal = (j: TeamJob) => j.state === "done" || j.state === "cancelled";
 
 function finishJob(team: TeamState, job: TeamJob, done: boolean) {
@@ -58,19 +58,18 @@ export class TeamCoordinator {
     return b;
   }
 
-  // Allocate once per instance, never by visual order or current task.
+  // A legacy team may contain independent nicknames. Keep the same threads,
+  // messages and duties while using the current @identity everywhere.
   syncRoster(room:string,briefs?:Map<string,string>) {
     const state=this.store.teamState(room);
     if (!state || state.closedAt) return;
     const roster=this.store.listMembers(room,{includeKilled:false});
-    if (roster.every(m => state.names[m.instanceId])) return;
+    if (roster.every(m => state.names[m.instanceId]===displayName(m.logicalName) && state.roles[m.instanceId])) return;
     const current=this.store.getSwarm(room)!;
     this.store.changeTeam(room,this.bridge(room),undefined,t=>{
       for(const m of roster){
-        if(t.names[m.instanceId]) continue;
-        const used=new Set(Object.values(t.names));
-        t.names[m.instanceId]=m.role==="coordinator" ? "明远" :
-          fixedNames.find(n=>!used.has(n)) ?? "队员"+(used.size+1);
+        t.names[m.instanceId]=displayName(m.logicalName);
+        if(t.roles[m.instanceId]) continue;
         const plan=current.plan?.tasks?.[m.logicalName];
         t.roles[m.instanceId]=plan || briefs?.get(m.instanceId)?.trim().slice(0,320) || (m.role==="coordinator" ? "分工、整合与验收" :
           m.logicalName.startsWith("verifier") ? "独立验证与复验" : "执行与自测");
@@ -102,7 +101,7 @@ export class TeamCoordinator {
         const current=pending.find(j=>j.owner===id && j.state==="running");
         const review=pending.find(j=>j.owner===id && j.state==="review");
         const role=state.roles[id] ?? room.plan?.tasks?.[m.logicalName] ?? "协作";
-        return {name:m.logicalName,display_name:state.names[id] ?? m.logicalName,instance_id:id,thread_id:m.threadId,
+        return {name:m.logicalName,display_name:displayName(m.logicalName),instance_id:id,thread_id:m.threadId,
           responsibility:role, task:current?.text ?? review?.text ?? (m.role==="coordinator"&&role==="分工、整合与验收" ? room.title : role),
           state:m.lastErrorCode?"blocked":m.runState==="working"?"working":review?"review":current?"queued":"standby",
           pending:pending.filter(j=>j.owner===id&&j.state==="queued").length, last_post_seq:m.lastPostSeq,
@@ -228,7 +227,7 @@ export class TeamCoordinator {
       const role=t.roles[m.instanceId]??"";
       const sources=job.sources?.length?"\n先读前序交付 "+job.sources.map(x=>"#"+x).join("、")+"。":"";
       const record=append({swarmId:room,kind:"contract",senderName:"coordinator",senderInstanceId:LEAD,
-        text:"@"+m.logicalName+" [团队任务 T"+job.id+" · "+t.names[m.instanceId]+"] "+job.text+
+        text:"@"+m.logicalName+" [团队任务 T"+job.id+"] "+job.text+
           sources+"\n职责："+role+"。完成后用 done 向 @coordinator 回报，引用本帖 #序号并附验证结果。受阻时发 blocker。",
         mentions:[{targetInstanceId:m.instanceId,mentionToken:"@"+m.logicalName}]});
       job.seq=record.seq;
