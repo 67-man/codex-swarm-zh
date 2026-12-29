@@ -114,7 +114,7 @@ function loadPanel() {
   }
   cached = fs.readFileSync(path2.join(dir, "basic.html"), "utf8").replace(
     "/*INSERT_EFFORT*/",
-    () => ["effort.js", "team.js", "profile.js", "network.js", "synapse.js", "scope.js", "bio.js", "comb.js"].map((f) => fs.readFileSync(path2.join(dir, f), "utf8")).join("\n")
+    () => ["effort.js", "team.js", "profile.js", "network.js", "globe.js", "comb.js"].map((f) => fs.readFileSync(path2.join(dir, f), "utf8")).join("\n")
   );
   return cached;
 }
@@ -11499,7 +11499,7 @@ function deriveOwnedWritableRoots(workspacePath, ownedPaths) {
 // src/shared/constants.ts
 import os2 from "node:os";
 import path4 from "node:path";
-var CODEX_SWARM_VERSION = "0.2.0-beta.5";
+var CODEX_SWARM_VERSION = "0.2.0-beta.6";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -12044,7 +12044,7 @@ function workerCount(roster, joining = 0) {
 
 // src/native-panel.ts
 var teamBoardInput = external_exports.strictObject({ view: external_exports.literal("network").optional() });
-var uri = "ui://swarm-zh/v0.2.0-beta.5/board.html";
+var uri = "ui://swarm-zh/v0.2.0-beta.6/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var teamUri = uri.replace("/board.html", "/team.html");

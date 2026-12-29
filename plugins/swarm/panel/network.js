@@ -2,7 +2,7 @@
 // Topology (same team) is deliberately separate from traffic (proof of a transfer).
 (() => {
   "use strict";
-  const lead="coordinator",TAU=2*Math.PI;
+  const lead="coordinator";
   const pair=(a,b)=>JSON.stringify([a,b].sort());
   const title=n=>n===lead?"指挥官":n;
   const types={
@@ -118,98 +118,5 @@
     // the display name never rotate a bee to the opposite side of the hive.
     return [...members].sort((a,b)=>Number(b.name===lead)-Number(a.name===lead)||index(a.name)-index(b.name));
   }
-  // The first ring is elliptical in a horizontal card. More bees get
-  // concentric rings, with the origin always fixed at the exact centre.
-  function layout(n,width,limit=480){
-    const wide=width>=445,other=Math.max(0,n-1);
-    const rings=other<=8?1:Math.ceil((Math.sqrt(1+4*other/3)-1)/2);
-    const ext=Math.min(980,width);
-    const inset=Math.min(ext*.19,wide?68:49);
-    const x=(ext/2-inset)/rings;
-    const cap=other===0?Math.min(limit,360):limit;
-    const height=Math.round(cap),y=(height/2-Math.min(57,cap*.18))/rings;
-    const cx=width/2,cy=height/2;
-    const points=[{x:cx,y:cy,ring:0,angle:0}];
-    let left=other;
-    for(let r=1;r<=rings&&left;r++){
-      const total=r<rings?Math.min(6*r,Math.max(3,Math.round(left*2*r/((rings+r)*(rings-r+1))))):left;
-      const start=total===1?(wide?0:-Math.PI/2):total===2?-Math.PI*.765:
-        total===4?-Math.PI*.75:-Math.PI/2+(r%2===0?Math.PI/total:0);
-      const angles=Array.from({length:total},(_,i)=>start+i*TAU/total);
-      const scale=total<3?1:Math.max(.77,...angles.map(t=>Math.abs(Math.cos(t))));
-      for(const angle of angles)points.push({
-        x:cx+Math.cos(angle)*x*r/scale,y:cy+(other===3&&Math.sin(angle)>0?.72:Math.sin(angle))*y*r,ring:r,angle
-      });
-      left-=total;
-    }
-    let step=Infinity;
-    for(let i=0;i<points.length;i++)for(let j=0;j<i;j++){
-      const a=points[i],b=points[j];
-      step=Math.min(step,Math.hypot(a.x-b.x,a.y-b.y));
-    }
-    const size=Math.min(86,step*.74,inset*1.82,y*1.66);
-    return {wide,width,height,w:size,h:size*1.14,pitch:Math.min(step,size*1.3),
-      size,centers:points,rings,cx,cy};
-  }
-  const fmt=p=>(+p.x.toFixed(2))+" "+(+p.y.toFixed(2));
-  const mid=(a,b,t)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
-  const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-  // Parallel streams run on separate curves. Prefer the outside of the
-  // ring for peers. Penalise collisions, including a crossing of the hub.
-  function route(g,a,b,offset=0,quick=false){
-    const u=g.centers[a],v=g.centers[b],len=dist(u,v);
-    const dx=(u.y-v.y)/len,dy=(v.x-u.x)/len,m=mid(u,v,.5);
-    const side=dx*(m.x-g.cx)+dy*(m.y-g.cy);
-    const sign=side>1?1:side< -1?-1:(a%2?1:-1);
-    const hub=a===0||b===0;
-    const bend=(hub?Math.min(len*.36,g.size*.68):Math.min(len*.53,g.size*1.69))*sign;
-    function curve(k){
-      const c={x:m.x+dx*k,y:m.y+dy*k};
-      return t=>mid(mid(u,c,t),mid(c,v,t),t);
-    }
-    let best=bend,score=Infinity;
-    if(!quick){
-      for(const s of [1,.68,1.4,.33,1.85,2.4,0,-.45,-1,-1.6,-2.25]){
-        let loss=Math.abs(1-s)*1.4;
-        const test=curve(bend*s);
-        for(let i=1;i<16;i++){
-          const p=test(i/16);
-          const margin=Math.min(p.x,p.y,g.width-p.x,g.height-p.y);
-          if(margin<9)loss+=(9-margin)*12;
-          for(let n=0;n<g.centers.length;n++){
-            if(n===a||n===b)continue;
-            const delta=Math.min(g.size*(n===0?.46:.38),30)+5-dist(p,g.centers[n]);
-            if(delta>0)loss+=delta*3;
-          }
-        }
-        if(loss<score){best=bend*s;score=loss}
-        if(loss<.01)break;
-      }
-    }
-    const k=best+offset;
-    const c={x:m.x+dx*k,y:m.y+dy*k},at=curve(k);
-    // End the arrow at the luminous nucleus, not at the edge of a card.
-    function clip(pos,side){
-      let lo=0,hi=.49;
-      const radius=Math.min(len*.29,Math.max(6,g.size*.23)*(pos.ring===0?1.42:1));
-      for(let j=0;j<11;j++){
-        const t=(lo+hi)/2;
-        if(dist(at(side?1-t:t),pos)>radius)hi=t;else lo=t;
-      }
-      return side?1-hi:hi;
-    }
-    const start=quick?0:clip(u,false),end=quick?1:clip(v,true);
-    const p=at(start),q=at(end),control=mid(mid(u,c,end),mid(c,v,end),start);
-    const forward="M"+fmt(p)+" Q"+fmt(control)+" "+fmt(q);
-    const reverse="M"+fmt(q)+" Q"+fmt(control)+" "+fmt(p);
-    const heading=t=>{
-      const pos=mid(mid(p,control,t),mid(control,q,t),t);
-      const f=mid(p,control,t),s=mid(control,q,t);
-      const angle=Math.atan2(s.y-f.y,s.x-f.x)*180/Math.PI;
-      return {pos,angle};
-    };
-    return {forward,reverse,p:u,c,q:v,mid:at((start+end)/2),ahead:heading(.68),back:heading(.32),
-      length:dist(p,control)+dist(q,control)};
-  }
-  window.SwarmNetwork=Object.freeze({history,lines,links,title,types,classify,summary,order,layout,route,pair});
+  window.SwarmNetwork=Object.freeze({history,lines,links,title,types,classify,summary,order,pair});
 })();

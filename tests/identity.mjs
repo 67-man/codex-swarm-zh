@@ -43,27 +43,40 @@ test("both panel variants expose a labeled inline sidebar control",()=>{
     assert(load(f).includes("ui/request-display-mode"));assert(load(f).includes("收起侧边栏"));
   }
 });
-test("concentric rosters keep every bee inside the board and the lead at its centre",()=>{
-  const window={SwarmProfile:{},innerHeight:560};
-  const document={createElement(){return {}},head:{append(){}}};
-  runInNewContext(load("network.js"),{window,document});
-  runInNewContext(load("synapse.js"),{window,document});
-  for (const file of ["scope.js","bio.js"])runInNewContext(load(file),{window,document});
-  runInNewContext(load("comb.js"),{window,document});
-  for(const count of [1,2,3,4,5,6,7,9,17,18,33,66,101]){
-    for(const width of [213,235,287,319,433,450,565,704,1056,1600]){
-      const g=window.SwarmComb.layout(count,width);
-      assert.equal(g.centers.length,count);
-      assert.equal(g.centers[0].x,width/2);assert.equal(g.centers[0].y,g.height/2);
-      for(const [i,p] of g.centers.entries()){
-        assert(p.x>=g.w/2 && p.x+g.w/2<=width);
-        assert(p.y>=g.h/2 && p.y+g.h/2<=g.height);
-        for(const q of g.centers.slice(0,i)){
-          assert(Math.hypot(p.x-q.x,p.y-q.y)>=g.pitch-.001);
-        }
+function geometry(){
+  const window={};
+  runInNewContext(load("globe.js"),{window});
+  return window.SwarmGlobe;
+}
+test("one marker per person, lead remains fixed under rotation",()=>{
+  const sphere=geometry();
+  for(const n of [1,2,3,4,5,6,7,9,17,18,33,66,101]){
+    const world=sphere.points(n);
+    assert.equal(world.length,n);
+    assert.equal(new Set(world.map(p=>p.join("/"))).size,n);
+    for(const p of world.slice(1))assert(Math.abs(Math.hypot(...p)-1)<1e-8);
+    for(const width of [213,267,319,433,565,704,1600]){
+      for(const [yaw,pitch] of [[0,0],[1.22,.83],[-.27,-.4],[4.23,1.57]]){
+        const cam=sphere.camera(width,334,yaw,pitch),points=world.map(cam.project);
+        assert.equal(points[0].x,width/2);assert.equal(points[0].y,167);
+        for(const p of points)assert(Math.hypot(p.x-cam.ox,p.y-cam.oy)<=cam.radius+.0001);
       }
     }
   }
+});
+test("sphere lines and animated facets are deterministic with no raster image dependency",()=>{
+  const g=geometry(),cam=g.camera(277,335,0,.2),world=g.points(11);
+  const points=world.map(p=>({...cam.project(p),worldX:p[0],worldY:p[1]}));
+  const mesh=t=>g.facets(t,cam,points).join("");
+  assert.notEqual(mesh(0),mesh(.25));assert.equal(mesh(0),mesh(0));
+  assert(!/NaN|Infinity/.test(mesh(1)+g.shell(g.wireframe(),cam).join("")));
+  for(let i=0;i<points.length;i++)for(let j=i+1;j<points.length;j++){
+    const p=points[i],q=points[j],edge=g.edge(p,q,1,i+j,cam);
+    assert.equal(edge.at(0).x,p.x);assert.equal(edge.at(1).x,q.x);
+    assert.notEqual(edge.d,g.edge(q,p,1,i+j,cam).d);
+    assert(!/NaN|Infinity/.test(edge.d+edge.ribbon+edge.stroke(.12,.8)));
+  }
+  for(const file of ["globe.js","comb.js"])assert(!/new Image|drawImage|createElement\("canvas"|fetch\(|data:image|\.png/.test(load(file)));
 });
 
 function network(){
@@ -129,30 +142,14 @@ test("waits carry no payload and dependencies are traced through the original di
   assert.equal(net.history({posts:[...d.posts,fake]},roster).frames.length,5);
   assert.equal(net.history({posts:d.posts.slice(2)},roster).frames.length,1);
 });
-test("sender order, circular locations and routes are deterministic across aspect ratios",()=>{
+test("group order is stable and repeated transfers stay on separate directional routes",()=>{
   const net=network();
   const group=[{name:"校对",members:["小雨","Ben"]}];
   const members=net.order([roster[1],roster[0],roster[2],roster[3]],group);
   assert.equal(Array.from(members,m=>m.name).join("/"),"coordinator/Ben/小雨/Alice");
-  for(const width of [213,267,319,412,604,1105]){
-    for(const height of [246,303,375,640]){
-      for(const n of [1,2,3,4,5,6,7,8,9,10,11,16,25]){
-        const g=net.layout(n,width,height);
-        assert.equal(g.centers[0].x,width/2);assert.equal(g.centers[0].y,g.height/2);
-        let pairs=0;
-        for(let i=0;i<n;i++){
-          const p=g.centers[i];
-          assert(p.x>=0&&p.y>=0&&p.x<=width&&p.y<=g.height);
-          for(let j=0;j<i;j++){
-            const q=net.route(g,j,i,0,n>8);
-            assert.notEqual(q.forward,q.reverse);
-            assert(!/NaN|Infinity/.test(q.forward+q.reverse));
-            assert(Number.isFinite(q.ahead.angle)&&Number.isFinite(q.back.angle));
-            assert(q.length>0);pairs++;
-          }
-        }
-        assert.equal(pairs,n*(n-1)/2);
-      }
-    }
-  }
+  const posts=[post(1,"Alice",["Ben"],"review"),post(2,"Alice",["Ben"],"done"),post(3,"Ben",["Alice"],"question")];
+  const {frames}=net.history({posts},members);
+  const routes=geometry().cluster(net.links(frames),frames[0]);
+  assert.equal(routes.length,2);assert.equal(routes[0].count,2);assert.equal(routes[0].seq,1);
+  assert.equal(routes[1].from,"Ben");assert.equal(routes[1].to,"Alice");
 });
