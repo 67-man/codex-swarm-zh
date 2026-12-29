@@ -43,20 +43,115 @@ test("both panel variants expose a labeled inline sidebar control",()=>{
     assert(load(f).includes("ui/request-display-mode"));assert(load(f).includes("收起侧边栏"));
   }
 });
-test("large rosters wrap down the board without cutting off a bee",()=>{
+test("concentric rosters keep every bee inside the board and the lead at its centre",()=>{
   const window={SwarmProfile:{},innerHeight:560};
   const document={createElement(){return {}},head:{append(){}}};
+  runInNewContext(load("network.js"),{window,document});
+  runInNewContext(load("synapse.js"),{window,document});
+  for (const file of ["scope.js","bio.js"])runInNewContext(load(file),{window,document});
   runInNewContext(load("comb.js"),{window,document});
-  for(const count of [5,6,7,9,17,18,33,66,101]){
+  for(const count of [1,2,3,4,5,6,7,9,17,18,33,66,101]){
     for(const width of [213,235,287,319,433,450,565,704,1056,1600]){
       const g=window.SwarmComb.layout(count,width);
       assert.equal(g.centers.length,count);
+      assert.equal(g.centers[0].x,width/2);assert.equal(g.centers[0].y,g.height/2);
       for(const [i,p] of g.centers.entries()){
         assert(p.x>=g.w/2 && p.x+g.w/2<=width);
         assert(p.y>=g.h/2 && p.y+g.h/2<=g.height);
         for(const q of g.centers.slice(0,i)){
           assert(Math.hypot(p.x-q.x,p.y-q.y)>=g.pitch-.001);
         }
+      }
+    }
+  }
+});
+
+function network(){
+  const window={};
+  runInNewContext(load("network.js"),{window});
+  return window.SwarmNetwork;
+}
+const roster=["coordinator","Alice","Ben","小雨"].map(name=>({name}));
+const post=(seq,sender,to,kind,body="original")=>({seq,ts:seq*2000,sender,to,kind,body});
+test("all directed exchanges survive aggregation, including the lead and old replies",()=>{
+  const net=network();
+  const posts=[post(1,"coordinator",["Alice"],"brief"),
+    post(2,"Alice",["coordinator"],"done"),post(3,"Alice",["Ben","小雨","Alice","Ben"],"question")];
+  for(let i=4;i<=104;i++)posts.push(post(i,"Ben",["Alice"],i%2?"blocker":"review"));
+  const snapshot={posts,team:{tasks:[{id:66,owner:"小雨",seq:104,after:[]}]}};
+  const copy=structuredClone(snapshot);
+  const h=net.history(snapshot,roster);
+  assert.deepEqual(snapshot,copy);
+  assert.equal(h.frames.length,105);
+  assert.equal(h.frames[0].kind,"assign");assert.equal(h.frames[1].kind,"pass");
+  assert.equal(h.frames.at(-1).seq,104);
+  const edges=net.links(h.frames);
+  assert.equal(edges.length,6);
+  assert.equal(edges.find(e=>e.kind==="review").count,51);
+  assert.equal(edges.find(e=>e.kind==="block").count,50);
+  assert.equal(edges.filter(e=>e.kind==="talk").length,2);
+  assert.equal(net.pair("Ben","小雨"),net.pair("小雨","Ben"));
+});
+test("only recorded recipients count, never a stray mention, disconnected node or fabricated route",()=>{
+  const net=network();
+  const posts=[
+    post(1,"coordinator",["Alice"],"brief","@Alice please quote @Ben and @all"),
+    post(2,"Alice",[],"done","@Ben #1"),post(3,"Ben",["Ben","not_in_room"],"review"),
+    post(4,"Ben",["coordinator","Alice"],"decision","@all 注意"),
+    post(5,"coordinator",["all"],"decision","@all")];
+  const frames=net.history({posts},roster).frames;
+  assert.equal(frames.length,3);
+  assert.equal(frames[0].to,"Alice");
+  assert.equal(frames[2].seq,4);assert.equal(frames[2].to,"Alice");
+  assert.equal(net.lines({posts:[]},roster).length,0);
+});
+test("waits carry no payload and dependencies are traced through the original dispatch",()=>{
+  const net=network();
+  const d={posts:[post(1,"coordinator",["Alice"],"brief"),post(2,"Alice",["coordinator"],"done","校对完成")],
+    team:{tasks:[{id:9,owner:"Ben",after:[8],summary:"复核",predecessors:[{id:8,owner:"Alice"}]}],
+    handoffs:[{source:8,target:9,from:"Alice",to:"Ben",state:"waiting"}]}};
+  const waiting=net.history(d,roster);
+  assert.equal(waiting.pending.length,1);assert.equal(waiting.frames.length,2);
+  d.team.handoffs[0].state="delivered";d.team.handoffs[0].reply=2;
+  assert.equal(net.history(d,roster).pending[0].ready,true);
+  const footer="\n先读前序交付 #2。\n职责：检查。完成后用 done 向 @coordinator 回报，引用本帖 #序号并附验证结果。受阻时发 blocker。";
+  d.posts.push(post(3,"coordinator",["Ben"],"contract","@Ben [团队任务 T9] 复核"+footer));
+  Object.assign(d.team.tasks[0],{seq:3,after:[],sources:[2]});
+  for(const state of [d,{posts:d.posts}]) {
+    const verified=net.history(state,roster);
+    assert.equal(verified.pending.length,0);
+    assert.equal(verified.frames.length,4);
+    const trail=verified.frames.at(-1);
+    assert.equal(trail.source,2);assert.equal(trail.seq,3);assert.equal(trail.kind,"pass");
+    assert.equal(trail.from,"Alice");assert.equal(trail.to,"Ben");assert.equal(trail.body,"校对完成");
+  }
+  const fake=post(4,"小雨",["Alice"],"contract","@Alice [团队任务 T8] copy"+footer);
+  assert.equal(net.history({posts:[...d.posts,fake]},roster).frames.length,5);
+  assert.equal(net.history({posts:d.posts.slice(2)},roster).frames.length,1);
+});
+test("sender order, circular locations and routes are deterministic across aspect ratios",()=>{
+  const net=network();
+  const group=[{name:"校对",members:["小雨","Ben"]}];
+  const members=net.order([roster[1],roster[0],roster[2],roster[3]],group);
+  assert.equal(Array.from(members,m=>m.name).join("/"),"coordinator/Ben/小雨/Alice");
+  for(const width of [213,267,319,412,604,1105]){
+    for(const height of [246,303,375,640]){
+      for(const n of [1,2,3,4,5,6,7,8,9,10,11,16,25]){
+        const g=net.layout(n,width,height);
+        assert.equal(g.centers[0].x,width/2);assert.equal(g.centers[0].y,g.height/2);
+        let pairs=0;
+        for(let i=0;i<n;i++){
+          const p=g.centers[i];
+          assert(p.x>=0&&p.y>=0&&p.x<=width&&p.y<=g.height);
+          for(let j=0;j<i;j++){
+            const q=net.route(g,j,i,0,n>8);
+            assert.notEqual(q.forward,q.reverse);
+            assert(!/NaN|Infinity/.test(q.forward+q.reverse));
+            assert(Number.isFinite(q.ahead.angle)&&Number.isFinite(q.back.angle));
+            assert(q.length>0);pairs++;
+          }
+        }
+        assert.equal(pairs,n*(n-1)/2);
       }
     }
   }

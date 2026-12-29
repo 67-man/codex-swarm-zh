@@ -84,7 +84,11 @@
   }
   function people(d){
     const byId=new Map((d.members??[]).map(m=>[m.name,m]));
-    return (d.team?.roster??d.members??[]).filter(m=>m.status!=="retired").map(m=>{
+    const roster=d.team?.roster??d.members??[];
+    // Archived teams can have an empty live roster. Preserve each original
+    // participant's own identity, including retired instances, for replay.
+    const members=d.archived?[...roster,...[...byId.values()].filter(m=>!roster.some(r=>r.name===m.name))]:roster;
+    return members.filter(m=>d.archived||m.status!=="retired").map(m=>{
       const raw=byId.get(m.name)||{};
       return {...raw,...m,position:m.position||raw.position||raw.role,
         current_work:m.current_work||raw.current_work,work_note:m.work_note||raw.work_note,

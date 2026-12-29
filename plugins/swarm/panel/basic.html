@@ -53,8 +53,8 @@ window.addEventListener('message',e=>{
  if(m.method==='ui/notifications/tool-result'){
   try{let d=data(m.params);
   if(d.empty){$('title').textContent='团队看板';$('live').textContent='未组队';$('send').hidden=true;teamView(d);return}
-  if(!d.room||d.room===room)return;room=d.room;archived=!!d.archived;$('send').hidden=archived;members=d.members;posts=d.after?[]:d.posts;seen=d.total;last=posts.at(-1)?.seq||0;
-  $('title').textContent=d.title;$('title').title=d.project;draw();teamView(d);poll()}catch(err){fail(err)}
+  if(!d.room)return;if(d.room===room){if(d.initial_view==='network')change(2);return}room=d.room;archived=!!d.archived;$('send').hidden=archived;members=d.members;posts=d.after?[]:d.posts;seen=d.total;last=posts.at(-1)?.seq||0;
+  $('title').textContent=d.title;$('title').title=d.project;draw();teamView(d);if(d.initial_view==='network')change(2);poll()}catch(err){fail(err)}
  }
 });
 function fail(err){$('live').className='bad';$('live').textContent='未同步';$('error').textContent=err.message}

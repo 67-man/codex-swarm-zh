@@ -206,27 +206,34 @@ enabled = false
             # An isolated app-server uses only the local fixture provider.
             with session(str(uuid.uuid4())) as call:
                 start=len(api.calls)
-                room=call("open_board",project=str(project),title="第四名成员",model="gpt-6.3-astra")["room"]
+                room=call("open_board",project=str(project),title="原团队增加两名成员",model="gpt-6.3-astra")["room"]
                 call("view_state",room=room,mode="inline")
                 batch=[dict(brief="核对各自的一页",next_steps=[],sandbox="read-only") for _ in range(3)]
                 first=call("swarm",action="add",members=batch)
                 assert first["worker_count"]==3 and "warning" not in first
-                settle(call,0)
-                fourth=call("swarm",action="add",members=batch[:1])
-                assert fourth["status"]=="added" and fourth["worker_count"]==4
-                assert "4 名 worker" in fourth["warning"]
+                original=settle(call,0)
+                handshake=call("panel_status")
+                network=call("team_board",view="network")
+                assert network["initial_view"]=="network" and network["room"]==room
+                assert handshake["ready"] and handshake["runtime_version"]==original["runtime_version"]
+                assert handshake["worker_limit"] is None and handshake["worker_warning_above"]==3
+                more=call("swarm",action="add",members=batch[:2])
+                assert more["status"]=="added" and more["worker_count"]==5 and len(more["added"])==2
+                assert "5 名 worker" in more["warning"]
                 ready=settle(call,0)
                 panel=call("view_state",room=room,mode="fullscreen")
-                assert panel["worker_count"]==4 and panel["warning"]==fourth["warning"]==ready["warning"]
-                assert len(panel["members"])==5 and len(api.calls)==start+4
+                assert panel["worker_count"]==5 and panel["warning"]==more["warning"]==ready["warning"]
+                assert set(roster(original)).issubset(roster(ready)) and original["room"]==ready["room"]==room
+                assert len({m["thread_id"] for m in ready["roster"]})==6
+                assert len(panel["members"])==6 and len(api.calls)==start+5
                 assert all("名 worker" not in post["body"] for post in panel["posts"])
                 names=[w["name"] for w in ready["roster"] if w["name"]!="coordinator"]
                 change(call,"organize",groups=[dict(name="复查",members=names)])
                 change(call,"assign",tasks=[dict(group="复查",text="检查证据")])
-                done=settle(call,4)
-                assert len(api.calls)==start+8 and roster(done)==roster(ready)
+                done=settle(call,5)
+                assert len(api.calls)==start+10 and roster(done)==roster(ready)
                 change(call,"close",confirm_close=True,expected_head_seq=done["head_seq"])
-                print("PASS 3 plus 1 workers, passive warning only and all four original threads continue")
+                print("PASS",original["runtime_version"],"3 plus 2 workers, one passive warning, same room and all five threads continue")
         finally:
             api.shutdown()
             api.server_close()

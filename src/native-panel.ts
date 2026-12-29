@@ -12,8 +12,9 @@ import type {LifecycleManager} from "./engine/lifecycle-manager.js";
 import {canonicalizePath} from "./shared/paths.js";
 import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engine/team-coordinator.js";
 import {memberLabel} from "./shared/worker-name.js";
-import {workerCount} from "./shared/worker-count.js";
-const uri="ui://swarm-zh/v0.2.0-beta.4/board.html",mimeType="text/html;profile=mcp-app";
+import {workerCount,workerPolicy} from "./shared/worker-count.js";
+const teamBoardInput=z.strictObject({view:z.literal("network").optional()});
+const uri="ui://swarm-zh/v0.2.0-beta.5/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
@@ -47,15 +48,15 @@ const tools=[
  {name:"edit_team",description:"修改当前团队名及协作分类的称呼。",inputSchema:schema(editTeam),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:appOnly},
  {name:"team_context",description:"仅用于 UserPromptSubmit 的只读团队提醒，不传入用户消息。",inputSchema:schema(z.strictObject({session_id:z.string().min(1).max(144)})),
   annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
- {name:"team_board",title:"蜂群 · 团队看板",description:"直接打开当前对话的团队侧栏或最近看板。无需 room，不创建或派发成员。",
-  inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false},_meta:teamMeta},
- {name:"team_mode",title:"持续团队",description:"同一对话每轮工作先用 status 找回原班成员。enable 开启，organize 用 group_label、groups 选择适合本任务的分类名称，设置 positions、current_work。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
+ {name:"team_board",title:"蜂群 · 团队看板",description:"打开本对话的团队侧栏。要直接看关系图时传 view=network。无需 room，不创建或派发成员。",
+  inputSchema:schema(teamBoardInput),annotations:{readOnlyHint:true,openWorldHint:false},_meta:teamMeta},
+ {name:"team_mode",title:"持续团队",description:"同一对话每轮工作先用 status 找回原班成员。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，organize 用 group_label、groups 选择适合本任务的分类名称，设置 positions、current_work。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"finish_swarm",description:"仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。",inputSchema:schema(finish),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
  {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
  {name:"open_board",description:"打开蜂群就持续协作。传绝对项目路径、目标标题和实际模型。只看已有房间传 project 和 room。",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
  {name:"view_state",description:"Embedded board synchronization only.",inputSchema:schema(state),annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
- {name:"panel_status",description:"Check actual embedded UI handshake and active room before starting workers.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}}
+ {name:"panel_status",description:"核对已加载的蜂群版本、人数规则、当前房间及内嵌看板握手。",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}}
 ];
 const policy="Only act within the assigned task. No delegation. No browsers or external services. No credentials or sensitive data in posts. Follow applicable AGENTS.md and user constraints. Post concise evidence with post_message and use @name to request action. ";
 const reviewPolicy="Independent verification only. Do not edit the implementation.";
@@ -187,17 +188,17 @@ export class NativePanel{
        "仅对主会话生效。当前蜂群持续协作。每轮项目工作先读 team_mode status。明确下一步时预排队列；每位成员交付后立即核对、返修、交接或分配未完成项，无须等待其他人。回到总目标确认验收后才待命，已在队列的任务不重复派。纯问答、查看、暂停、禁止委派时不要派工。"}});
    }
    if(name==="team_board"){
-     z.strictObject({}).parse(raw);
+     const {view}=teamBoardInput.parse(raw);
      const recent=this.active?this.store.getSwarm(this.active):this.thread?this.store.findLatestSwarmByCoordinatorThread(this.thread):null;
      if(!recent) return {...result({empty:true,room:"",title:"团队看板",members:[],posts:[],archived:true,after:0,total:0}),_meta:teamMeta};
      this.lastRoom=recent.swarmId; this.allowed.set(recent.swarmId,recent.cwd);
-     return {...result(this.snapshot(recent.swarmId,0)),_meta:teamMeta};
+     return {...result({...this.snapshot(recent.swarmId,0),initial_view:view}),_meta:teamMeta};
    }
    if(name==="team_mode"){
      const args=teamInput.parse(raw);
      if(args.action==="status"){
        const bound=this.thread?this.store.teamForThread(this.thread):null;
-       if(!bound)return result({enabled:false,room:this.active||null,has_thread:!!this.thread});
+       if(!bound)return result({...workerPolicy,enabled:false,room:this.active||null,has_thread:!!this.thread});
        if(bound.swarmId!==this.active)throw Error("TEAM_SCOPE: 当前连接与团队不匹配。");
        return result(this.summary(bound.swarmId));
      }
@@ -277,7 +278,7 @@ export class NativePanel{
    if(name==="panel_status"){
      const v=this.viewed.get(this.lastRoom);
      const active=!!this.active&&this.lastRoom===this.active&&this.store.getSwarm(this.active)?.status==="ACTIVE";
-     return result({room:this.lastRoom,active,team_mode:active&&!!this.store.teamState(this.active),mode:v?.mode??"no-handshake",last_sync_ms:v?.time??null,ready:!!v&&Date.now()-v.time<30000});
+     return result({...workerPolicy,room:this.lastRoom,active,team_mode:active&&!!this.store.teamState(this.active),mode:v?.mode??"no-handshake",last_sync_ms:v?.time??null,ready:!!v&&Date.now()-v.time<30000});
    }
    return null;
  }

@@ -15,7 +15,8 @@
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
     const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:document.querySelectorAll(".msg-av.bee img,#sw-team .tm-bee").length,sidebarButton:get("codex-expand")?.textContent.trim(),tab:active.dataset.tab,mode,
-      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
+      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"synapses",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-axons"),
+      combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
       teamBees:document.querySelectorAll("#sw-team .tm-person img.tm-bee").length,effortRow:!!document.querySelector(".tm-effort")?.offsetHeight,effortCount:document.querySelectorAll(".tm-effort").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
     const str=JSON.stringify(data); if(str===lastView)return;
@@ -82,7 +83,7 @@
       state.posts=window.SwarmIdentity.project({members:d.members,posts:state.posts}).posts;
     rosterKey=identities;
     for(const post of d.posts)if(post.seq>state.last){state.posts.push(post);state.last=post.seq}
-    state.team=d.team;state.editable=!!d.profile_editor;
+    state.runtime=d.runtime_version;state.team=d.team;state.editable=!!d.profile_editor;
     window.SwarmProfile.bind({...d,posts:state.posts},{
       call:async(name,args)=>value(await rpc("tools/call",{name,arguments:args})),
       refresh:async()=>{lastSeen=0;await sync();reportView()},
@@ -221,7 +222,21 @@
     }
     if(m.method==="ui/notifications/host-context-changed")theme(m.params);
     if(m.method==="ui/notifications/tool-result"){
-      try{update(value(m.params));ready.resolve()}catch(err){notice(err.message)}
+      try{
+        const d=value(m.params);update(d);ready.resolve();
+        if(!d.empty&&d.initial_view==="network"){
+          // This is a one-shot navigation request, never a polling default.
+          const show=()=>{
+            const tab=get("tabbtn-graph");
+            if(!tab||tab.classList.contains("hidden")||!get("swarm-title")?.textContent)return false;
+            if(!tab.classList.contains("active"))tab.click();
+            requestAnimationFrame(reportView);return true;
+          };
+          let tries=0;
+          const open=()=>{if(!closed&&!show()&&++tries<60)setTimeout(open,80)};
+          requestAnimationFrame(open);
+        }
+      }catch(err){notice(err.message)}
     }
     if(m.method==="ui/resource-teardown"){
       closed=true;

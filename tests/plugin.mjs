@@ -35,6 +35,7 @@ try{
   const uri=tools.find(t=>t.name==="open_board")._meta.ui.resourceUri;
   const panel=(await call("resources/read",{uri})).contents[0];
   assert.equal(panel.mimeType,"text/html;profile=mcp-app");
+  assert(panel.text.includes("SwarmNetwork")&&panel.text.includes("SwarmSynapse")&&panel.text.includes("协作网络"));
   assert(panel.text.includes("ui/initialize")&&panel.text.includes("消息板")&&panel.text.includes("view_state"));
   const room=(await tool("open_board",{project,title:"本机测试",model:"fixture"})).structuredContent.room;
   assert(room);assert.equal((await tool("panel_status")).structuredContent.ready,false);
