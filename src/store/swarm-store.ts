@@ -32,7 +32,9 @@ import type {
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
-import { newTeam, type TeamState } from "../shared/team.js";
+import { newTeam, randomTeamName, type TeamState } from "../shared/team.js";
+import { addresses, memberLabel, matchesMember, validateHandle } from "../shared/worker-name.js";
+import type { MemberProfile } from "../shared/contracts.js";
 import { normalizeRepoRelativePath } from "../shared/paths.js";
 
 type ChannelActor = {
@@ -217,6 +219,7 @@ function rowToSwarm(r: SqlRow): SwarmRecord {
 
 function rowToMember(r: SqlRow): MemberRecord {
   return {
+    ...(r.profile_json?{profile:JSON.parse(String(r.profile_json)) as MemberProfile}:{}),
     swarmId: String(r.swarm_id),
     instanceId: String(r.instance_id),
     logicalName: String(r.logical_name),
@@ -324,6 +327,9 @@ export class SwarmStore {
             ON message_mentions(swarm_id, target_instance_id, seq);
         `);
         const members = this.db.prepare("PRAGMA table_info(members)").all();
+        if (!members.some((column) => column.name === "profile_json")) {
+          this.db.exec("ALTER TABLE members ADD COLUMN profile_json TEXT;");
+        }
         if (!members.some((column) => column.name === "mcp_allowlist_json")) {
           this.db.exec("ALTER TABLE members ADD COLUMN mcp_allowlist_json TEXT;");
         }
@@ -507,6 +513,10 @@ export class SwarmStore {
       }
       if (row.thread_id !== thread) throw Error("TEAM_SCOPE");
       const team = JSON.parse(String(row.state_json)) as TeamState;
+      if (!team.teamName) {
+        team.teamName=randomTeamName();
+        this.db.prepare("UPDATE swarm_teams SET state_json=? WHERE swarm_id=?").run(JSON.stringify(team),id);
+      }
       if (row.owner_bridge === bridge) return team;
       if (row.owner_pid) {
         // Signal 0 probes existence only. Never steal a live coordinator's workers.
@@ -713,6 +723,7 @@ export class SwarmStore {
   public addMember(params: {
     swarmId: string;
     logicalName: string;
+    displayName?: string;
     role?: MemberRole;
     parentInstanceId: string | null;
     threadId?: string | null;
@@ -793,6 +804,13 @@ export class SwarmStore {
         swarm.headSeq
       );
       this.db.prepare("UPDATE swarms SET updated_at_ms=? WHERE swarm_id=?").run(now, params.swarmId);
+      if(params.displayName){
+        validateHandle(params.displayName);
+        if(this.listMembers(params.swarmId).some(m=>m.instanceId!==instanceId&&matchesMember(m,params.displayName!)))
+          throw Error("成员名已被使用。");
+        this.db.prepare("UPDATE members SET profile_json=? WHERE swarm_id=? AND instance_id=?")
+          .run(JSON.stringify({version:1,name:params.displayName}),params.swarmId,instanceId);
+      }
       return this.getMemberByInstanceId(params.swarmId, instanceId)!;
     });
   }
@@ -807,8 +825,68 @@ export class SwarmStore {
   public getActiveMemberByName(swarmId: string, logicalName: string): MemberRecord | null {
     const row = this.db.prepare(
       "SELECT * FROM members WHERE swarm_id=? AND logical_name=? AND phase='RUNNING' AND is_current_alias=1 LIMIT 1"
-    ).get(swarmId, logicalName) as SqlRow | undefined;
-    return row ? rowToMember(row) : null;
+    ).get(swarmId, logicalName.toLowerCase()) as SqlRow | undefined;
+    return row ? rowToMember(row) :
+      this.listMembers(swarmId,{includeKilled:false}).find(m=>m.isCurrentAlias && matchesMember(m,logicalName))??null;
+  }
+
+  // One transaction covers the editable profile, aliases and team membership.
+  // No RPC or turn/start is made here. The next real turn reads the saved pair.
+  public saveProfile(id:string,bridge:string,p:{
+    instance_id:string;profile_version:number;revision?:number;
+    original_model:string;original_effort:EffortLevel|null;
+    name?:string;position?:string;current_work?:string;groups?:string[];
+    model?:string;effort?:EffortLevel;
+  }) {
+    const apply=(t?:TeamState)=>{
+      if(this.requireSwarm(id).status!=="ACTIVE")throw Error("历史看板只读。");
+      const m=this.requireMember(id,p.instance_id);
+      if(m.phase!=="RUNNING"||!m.isCurrentAlias||m.model!==p.original_model||m.effort!==p.original_effort||
+        (m.profile?.version??0)!==p.profile_version)throw Error("成员资料已更新，请关闭后重新打开。");
+      if(m.role==="coordinator"&&(p.name!==undefined||p.groups!==undefined||p.model!==undefined||p.effort!==undefined))
+        throw Error("主会话的模型和强度由 Codex 管理。");
+      if(p.model!==undefined&&(!p.effort||!m.threadId||m.lastErrorCode))throw Error("成员受阻或缺少可用的工作线程，未调整模型。");
+      const profile:MemberProfile={...m.profile,version:p.profile_version+1};
+      if(p.name!==undefined){
+        validateHandle(p.name);
+        if(this.listMembers(id,{includeKilled:true}).some(other=>other.instanceId!==m.instanceId&&matchesMember(other,p.name!)))
+          throw Error("该名字已被另一位成员使用，请换一个名字。");
+        profile.aliases=addresses(m).filter(n=>n!==m.logicalName&&n!==p.name!.toLowerCase());
+        if(profile.aliases.length>64)throw Error("已保留 64 个旧称呼，请选用曾用名。");
+        profile.name=p.name;
+      }
+      if(p.position!==undefined){
+        if(t)(t.positions??={})[m.instanceId]=p.position;
+        else profile.position=p.position;
+      }
+      if(p.current_work!==undefined){
+        if(t)(t.work??={})[m.instanceId]={text:p.current_work,turn:m.lastCompletedTurnId,
+          job:t.jobs.find(j=>j.owner===m.instanceId&&j.state==="running")?.id};
+        else {profile.work=p.current_work;profile.workTurn=m.lastCompletedTurnId;}
+      }
+      if(p.groups!==undefined){
+        if(!t)throw Error("仅在团队模式下支持协作分类。");
+        const chosen=new Set(p.groups);
+        for(const g of t.groups){
+          if(chosen.delete(g.name)){if(!g.members.includes(m.instanceId))g.members.push(m.instanceId);}
+          else g.members=g.members.filter(x=>x!==m.instanceId);
+        }
+        t.groups=t.groups.filter(g=>g.members.length);
+        for(const name of chosen)t.groups.push({name,members:[m.instanceId]});
+        if(t.groups.length>16)throw Error("分类最多 16 个。");
+      }
+      if(t)t.names[m.instanceId]=profile.name??memberLabel(m);
+      if(p.model&&p.effort)profile.pending={model:p.model,effort:p.effort,turn:m.activeTurnId};
+      this.db.prepare("UPDATE members SET profile_json=?,model=?,effort=?,updated_at_ms=? WHERE swarm_id=? AND instance_id=?")
+        .run(JSON.stringify(profile),p.model??m.model,p.effort??m.effort,Date.now(),id,m.instanceId);
+    };
+    if(this.teamState(id)){
+      if(p.revision===undefined)throw Error("需要当前团队版本。");
+      this.changeTeam(id,bridge,p.revision,t=>apply(t));
+    }else this.tx(()=>{
+      if(this.teamState(id)||p.revision!==undefined)throw Error("团队状态已变化，请重新打开。");
+      apply();
+    });
   }
 
   public resolveMemberRef(swarmId: string, nameOrInstanceId: string): MemberRecord | null {

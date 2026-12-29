@@ -79,9 +79,12 @@ const swarmPlanSchema = z
 
 const swarmAddMemberSchema = z
   .object({
-    name: z.string().trim().min(1).toLowerCase().optional().describe("默认省略，自动分配固定英文名 Alice、Ben、Charlie 等。指定名字时用 1–24 位英文字母、数字、短横线或下划线。"),
+    name: z.string().trim().min(1).max(24).optional().describe("默认省略，自动分配英文名 Alice、Ben、Charlie 等。也可指定中英文名，省略 @。"),
     verifier: z.boolean().optional().describe("独立复核员设为 true，强制只读。无需用职能给成员命名。"),
-    brief: z.string().min(1).describe("Assignment brief posted publicly on the board for this worker."),
+    brief: z.string().min(1).describe("首轮任务、范围和验收标准。"),
+    summary:z.string().trim().min(1).max(32).optional().describe("名字下的工作短句。"),
+    next_steps:z.array(z.strictObject({summary:z.string().trim().min(1).max(32),text:z.string().trim().min(1).max(6000)})).max(8).optional()
+      .describe("主动规划同一成员接着处理的具体步骤，依次交付。跨成员依赖用 team_mode assign。省略时首次交付后补一次证据复核；用户只要一轮或另有完整队列时传空数组。"),
     fork: z.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
     workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
     sandbox: sandboxModeEnum.optional().describe(MEMBER_FIELD_DESC.sandbox),
@@ -262,7 +265,7 @@ const WORKER_SWARM_TOOL_DESCRIPTION =
   "Only action='status' is available to workers. Use post_message to collaborate with existing peers. Do not spawn helpers.";
 
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
-  defineTool("swarm", "蜂群插件。委派和并行工作先 open_board。用 status 查现有团队、title 设分工、add 增加成员。原成员待命后用 post_message 点名接续，勿重复创建。也支持 models、model、kill、channel、merge。", swarmSchema),
+  defineTool("swarm", "蜂群插件。委派和并行工作先 open_board。用 status 查现有团队、title 设分工、add 时安排 next_steps。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
   defineTool("post_message", "在蜂群共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "Coordinator async wait for new board messages after the highest seq you have read (supports wait_until='all_idle' convergence with progress heartbeats). When calling via an outer code_mode/exec wrapper, pass a long yield_time_ms (e.g. 60000) to the outer wrapper—NEVER pass yield_time_ms inside swarm_wait arguments (strict schema rejects unknown keys)—and never micro-poll with 1000ms. Workers park automatically when their turn ends and do not need swarm_wait.", swarmWaitInputSchema)

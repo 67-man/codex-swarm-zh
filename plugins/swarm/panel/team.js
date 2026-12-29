@@ -3,16 +3,17 @@
   "use strict";
   function project(d) {
     if (!Array.isArray(d?.members)) return d;
-    const names=new Map(d.members.map(m=>[m.name,
-      m.name!=="coordinator" && m.display_name?.toLowerCase()===m.name ? m.display_name : m.name]));
+    const names=new Map(d.members.map(m=>[m.route??m.name,m.handle||(
+      m.name!=="coordinator" && m.display_name?.toLowerCase()===m.name ? m.display_name : m.name)]));
     const view=n=>names.get(n)??n;
-    const person=m=>({...m,route:m.route??m.name,name:view(m.name),display_name:view(m.name)});
+    const person=m=>({...m,route:m.route??m.name,name:view(m.route??m.name),display_name:view(m.route??m.name)});
     const team=d.team;
     return {...d,members:d.members.map(person),posts:(d.posts??[]).map(p=>({
-      ...p,sender:view(p.sender),to:(p.to??[]).map(view)
+      ...p,sourceName:p.sourceName??p.sender,targets:p.targets??p.to??[],sender:view(p.sourceName??p.sender),to:(p.targets??p.to??[]).map(view)
     })),team:team&&{...team,roster:team.roster.map(person),
       groups:team.groups.map(g=>({...g,members:g.members.map(view)})),
-      tasks:team.tasks.map(j=>({...j,owner:view(j.owner)}))}};
+      tasks:team.tasks.map(j=>({...j,owner:view(j.owner)})),
+      handoffs:(team.handoffs??[]).map(h=>({...h,from:view(h.from),to:view(h.to)}))}};
   }
   // Locally installed hive artwork takes precedence. The basic renderer
   // uses a self-contained pixel icon with an identity-stable accent.
@@ -47,7 +48,12 @@
   #sw-team :is(button,summary):focus-visible{outline:2px solid currentColor;outline-offset:-2px}
   #sw-team .tm-top,#sw-team .tm-who{display:flex;align-items:center;gap:6px;min-width:0}
   #sw-team .tm-top{min-height:24px;color:var(--hint)}
-  #sw-team .tm-fold{font-weight:600;color:var(--ink);padding-left:0}
+  #sw-team .tm-fold{font-weight:600;color:var(--ink);padding-left:0;flex-shrink:1;max-width:68%;overflow:hidden}
+  #sw-team .tm-title{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  #sw-team .tm-pencil{width:24px;height:24px;padding:3px;justify-content:center;flex:none}
+  #sw-team .tm-pencil svg{width:14px;height:14px}
+  #sw-team .tm-top{gap:3px}#sw-team .tm-summary{padding-left:4px}
+  #sw-team .tm-fold:before{flex:none}
   #sw-team .tm-fold:before{content:"";width:5px;height:5px;border-right:1.5px solid currentColor;
     border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin:0 4px 3px 3px}
   #sw-team .tm-fold[aria-expanded=false]:before{transform:rotate(-45deg);margin-bottom:0}
@@ -135,7 +141,7 @@
     if(lastRevision!==team?.revision){lastRevision=team?.revision;status=""}
     const members=d.members.filter(m=>m.status!=="retired");
     const people=team?.roster??members.map(m=>({...m,instance_id:m.agent_id||m.name,state:m.status==="active"?"working":m.status}));
-    const mark=JSON.stringify([d.room,disabled,d.empty,d.title,team?.revision,team?.paused,team?.groups,people,
+    const mark=JSON.stringify([d.room,disabled,d.empty,d.title,d.profile_editor,team?.team_name,team?.group_label,team?.revision,team?.paused,team?.groups,people,
       members.map(m=>[m.name,m.effort,m.reported_effort,m.model]),folded,selected,detail,status,!!window.SwarmHive?.beeSrc]);
     if(previous===mark)return;
     previous=mark;
@@ -152,7 +158,7 @@
     const restore=root.querySelector(".tm-names")?.scrollTop||0;
     const top=el("div","tm-top");
     root.replaceChildren(top);
-    const start=()=>btn("开启团队模式",e=>ask(e,"开启团队模式，按当前目标分工并保留这支团队。"));
+    const start=()=>btn("打开蜂群",e=>ask(e,"打开蜂群，按当前目标分工并保留这支团队。"));
     if(d.empty){
       top.append(el("span","tm-empty","本对话还没有团队"),start());
       if(status)root.append(el("div","tm-note",status));return;
@@ -162,12 +168,20 @@
     const visible=people.filter(m=>!chosen||chosen.members.includes(m.name));
     const running=visible.filter(m=>m.state==="working"&&m.name!=="coordinator").length;
     const queued=team?.tasks.filter(j=>j.state==="queued"&&visible.some(m=>m.name===j.owner)).length;
-    const fold=btn(disabled?"历史记录":team?.paused?"团队已暂停":team?"团队模式":"临时蜂群",
+    const fold=btn("",
       ()=>{folded=!folded;refresh();root.querySelector(".tm-fold").focus()},"tm-fold");
-    fold.setAttribute("aria-expanded",String(!folded));fold.title=folded?"展开成员":"收起成员";top.append(fold);
+    const title=team?.team_name||(disabled?"历史记录":"蜂群");
+    fold.append(el("span","tm-title",title));fold.setAttribute("aria-expanded",String(!folded));
+    fold.title=title+" · "+(folded?"展开成员":"收起成员");fold.disabled=document.body.classList.contains("sc-view");top.append(fold);
+    if(team&&!disabled&&d.profile_editor){
+      const pen=btn("",()=>window.SwarmProfile.editTeam(),"tm-pencil");
+      pen.setAttribute("aria-label","修改团队名和分类称呼");pen.title="修改团队名和分类称呼";
+      pen.innerHTML='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 11 2l3 3-8 8-4 1zM9 4l3 3"/></svg>';
+      top.append(pen);
+    }
     const summary=[chosen?.name,visible.length+" 人",!disabled&&running&&running+" 人工作中",
       !disabled&&queued&&queued+" 项待办"].filter(Boolean).join(" · ");
-    top.append(el("span","tm-summary",summary));
+    top.append(el("span","tm-summary",(disabled?"历史 · ":team?.paused?"已暂停 · ":"")+summary));
     if(!team&&!disabled)top.append(start());
     if(team&&(!disabled||team.groups.length)){
       const options=el("details","tm-menu"),toggle=el("summary","","···");
@@ -184,13 +198,13 @@
         actions.append(groups);
       }
       if(!disabled){
-        const close=btn("关闭团队",e=>{
+        const close=btn("关闭蜂群",e=>{
           if(close.dataset.confirm!=="yes"){
             close.textContent="确认关闭";close.dataset.confirm="yes";return;
           }
-          ask(e,"关闭本对话的团队模式，保留历史，不打断进行中的成员。");
+          ask(e,"关闭本对话的蜂群，保留历史，不打断进行中的成员。");
         },"tm-close");
-        options.addEventListener("toggle",()=>{if(!options.open){close.textContent="关闭团队";delete close.dataset.confirm}});
+        options.addEventListener("toggle",()=>{if(!options.open){close.textContent="关闭蜂群";delete close.dataset.confirm}});
         actions.append(btn(team.paused?"继续派工":"暂停派工",e=>ask(e,team.paused?"检查队列并继续原团队。":"暂停团队后续派工，保留当前进度。")),close);
       }
     }
@@ -203,9 +217,9 @@
       const address=m.name,id=m.instance_id;
       const state=disabled?"closed":m.state;
       const statusText=({standby:"待命",working:"工作中",blocked:"受阻",review:"待核对",queued:"已安排",closed:"已归档"})[state]||"待命";
-      const task=(m.task===d.title&&address==="coordinator"?m.responsibility||"分工、整合与验收":
+      const task=window.SwarmProfile?.activity({...model,...m},d)||(m.task===d.title&&address==="coordinator"?m.responsibility||"分工、整合与验收":
         m.task&&m.task!==model.workspace?m.task:m.responsibility)||"等待分工";
-      const card=btn("",()=>{detail=detail===id?"":id;refresh();
+      const card=btn("",()=>{if(window.SwarmProfile&&d.profile_editor){window.SwarmProfile.open(address);return}detail=detail===id?"":id;refresh();
         Array.from(root.querySelectorAll(".tm-card")).find(b=>b.dataset.member===address)?.focus({preventScroll:true})
       },"tm-card "+(team?"tm-person":"tm-regular"));
       card.dataset.member=address;card.dataset.state=state;
@@ -217,10 +231,10 @@
       const level=window.SwarmEffort.compact(model);
       const effort=el("span","tm-effort",level);effort.title=window.SwarmEffort.model(model);
       if(level.startsWith("持续 "))effort.replaceChildren(el("span","tm-long","持续 "),level.slice(3));
-      const activity=["blocked","review"].includes(state)?statusText+" · "+task:task;
+      const activity=window.SwarmProfile?task:["blocked","review"].includes(state)?statusText+" · "+task:task;
       who.append(el("span","tm-name",address),effort);
       copy.append(who,el("span","tm-task",activity));card.append(face,copy);
-      card.title="@"+address+" · "+statusText+"\n"+task+"\n"+effort.title;
+      card.title="@"+address+" · "+statusText+"\n"+task+"\n"+effort.title+(d.profile_editor?"\n点击查看与编辑":"");
       card.setAttribute("aria-label",card.title);grid.append(card);
       if(detail===id){
         lines=["@"+address+" · "+statusText+" · "+effort.title,task];

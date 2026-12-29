@@ -47,7 +47,7 @@ import {
 import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
 import { pinnedMessages } from "./board-engine.js";
-import { displayName, nextWorkerName } from "../shared/worker-name.js";
+import { addresses, memberLabel, nextWorkerName, validateHandle } from "../shared/worker-name.js";
 import { isTerminalReviewConfirmation } from "./deterministic-monitor.js";
 import type {TeamInput,TeamCoordinator} from "./team-coordinator.js";
 import type { WakeupScheduler } from "./wakeup-scheduler.js";
@@ -107,6 +107,7 @@ function readTopLevelCodexConfigModel(codexHome?: string): {
 
 export interface RosterManagerDeps {
   onRosterChanged?: (room:string,briefs:Map<string,string>)=>void;
+  onFirstAssignments?: TeamCoordinator["startAssignments"];
   store: SwarmStore;
   appServer: IAppServerClient;
   workspaces: IWorkspaceManager;
@@ -159,6 +160,7 @@ export class RosterManager {
     const view: SwarmMemberStatusView = {
       instance_id: m.instanceId,
       name: m.logicalName,
+      display_name:memberLabel(m),
       generation: m.generation,
       role: m.role,
       parent: m.parentInstanceId,
@@ -668,6 +670,9 @@ export class RosterManager {
 
     interface ResolvedAddSpec {
       logicalName: string;
+      displayName?:string;
+      summary?:string;
+      nextSteps?:Array<{summary:string;text:string}>;
       verifier?: boolean;
       briefText: string;
       forkSource?: string;
@@ -693,7 +698,7 @@ export class RosterManager {
       const seenNames = new Set<string>();
       specs = input.members.map((m) => {
         const logicalName = m.name?.trim().toLowerCase() ?? "";
-        if (m.name!==undefined) validateLogicalMemberName(logicalName);
+        if (m.name!==undefined) validateHandle(logicalName);
         if (logicalName && seenNames.has(logicalName)) {
           throw new SwarmError("NAME_ALREADY_ACTIVE", `Duplicate member name "${logicalName}" in batch add.`, { name: logicalName });
         }
@@ -701,8 +706,9 @@ export class RosterManager {
         const briefText = m.brief?.trim();
         if (!briefText) throw new SwarmError("INVALID_NAME", `Member "${logicalName}" in 'members' requires a non-empty brief.`);
         return {
-          logicalName,
-          verifier:m.verifier,
+          logicalName:/^\p{Script=Han}/u.test(logicalName)?"":logicalName,
+          displayName:/^\p{Script=Han}/u.test(logicalName)||m.name!==logicalName?m.name:undefined,
+          verifier:m.verifier,summary:m.summary,nextSteps:m.next_steps,
           briefText,
           forkSource: m.fork?.trim() || undefined,
           workspaceMode: m.workspace,
@@ -764,7 +770,12 @@ export class RosterManager {
       }
       this.deps.onSwarmActivated?.(swarm.swarmId);
       const allExistingMembers = this.deps.store.listMembers(swarm.swarmId, { includeKilled: true });
-      const reserved = new Set([...allExistingMembers.map(m=>m.logicalName),...specs.map(s=>s.logicalName)]);
+      const reserved = new Set([...allExistingMembers.flatMap(addresses),...specs.map(s=>s.logicalName)]);
+      for(const spec of specs){
+        const key=(spec.displayName??spec.logicalName).toLowerCase();
+        if(key&&allExistingMembers.some(m=>m.logicalName!==key&&addresses(m).includes(key)))
+          throw new SwarmError("NAME_ALREADY_ACTIVE","当前名称或曾用名已被占用。");
+      }
       for (const spec of specs) if(!spec.logicalName) spec.logicalName=nextWorkerName(reserved);
       const pendingLeases = [...this.deps.store.listActiveOwnedPathLeases(swarm.swarmId)];
       const validatedSpecs = specs.map((item) => {
@@ -816,7 +827,8 @@ export class RosterManager {
 
         return {
           logicalName: item.logicalName,
-          verifier:item.verifier,
+          displayName:item.displayName,
+          verifier:item.verifier,summary:item.summary,nextSteps:item.nextSteps,
           briefText: item.briefText,
           nextGen,
           workspaceMode,
@@ -856,6 +868,7 @@ export class RosterManager {
             const member = this.deps.store.addMember({
               swarmId: swarm.swarmId,
               logicalName: item.logicalName,
+              displayName:item.displayName,
               role: "worker",
               parentInstanceId: parentMember.instanceId,
               runState: "working",
@@ -925,13 +938,16 @@ export class RosterManager {
         });
         return [{
           member: this.deps.store.getMemberByInstanceId(swarm.swarmId, member.instanceId)!,
-          verifier: item.verifier,
+          verifier: item.verifier,summary:item.summary,nextSteps:item.nextSteps,
           briefText: item.briefText,
           briefSeq: briefRecord.seq,
           threadId
         }];
       });
 
+      // Persist the follow-up plan before turn/start. Even an immediate result
+      // must be able to hand off without waiting for another user message.
+      if(team&&prepared.length)this.deps.onFirstAssignments?.(swarm.swarmId,prepared);
       const postBatchHead = this.deps.store.getSwarm(swarm.swarmId)!.headSeq;
       const staggerMs = this.deps.batchTurnStaggerMs ?? 300;
       const added = await Promise.allSettled(
@@ -972,8 +988,8 @@ export class RosterManager {
             ...skillInputs,
             {
               type: "text",
-              text: [assignmentHeader,team ? "使用 @"+displayName(item.member.logicalName)+
-                " 收发消息，保持此身份和原线程。当前职责："+team.roles[item.member.instanceId] : "",item.briefText].filter(Boolean).join("\n\n"),
+              text: [assignmentHeader,team ? "使用 @"+memberLabel(item.member)+
+                " 收发消息，保持此身份和原线程。完成后用 done 给 @coordinator 回报并引用 #"+item.briefSeq+"，附真实证据。受阻用 blocker。当前职责："+team.roles[item.member.instanceId] : "",item.briefText].filter(Boolean).join("\n\n"),
               text_elements: []
             }
           ];

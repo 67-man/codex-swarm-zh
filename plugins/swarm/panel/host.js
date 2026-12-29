@@ -7,6 +7,7 @@
   const ready = Promise.withResolvers();
   const state = {room:"", members:[], posts:[], title:"", project:"", archived:false, last:0};
   let next=0, mode="inline", closed=false, label="", route="", version=0, lastChange="", lastSeen=0;
+  let rosterKey="";
   let shareView=false, lastView="", loaded=false;
   function reportView() {
     if(!shareView||closed||document.hidden||!state.room||!window.SwarmHive)return;
@@ -14,7 +15,7 @@
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
     const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:document.querySelectorAll(".msg-av.bee img,#sw-team .tm-bee").length,sidebarButton:get("codex-expand")?.textContent.trim(),tab:active.dataset.tab,mode,
-      teamMode:!!state.team?.enabled,teamCards:document.querySelectorAll("#sw-team .tm-person").length,
+      teamMode:!!state.team?.enabled,profileEditor:!!state.editable,combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
       teamBees:document.querySelectorAll("#sw-team .tm-person img.tm-bee").length,effortRow:!!document.querySelector(".tm-effort")?.offsetHeight,effortCount:document.querySelectorAll(".tm-effort").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
     const str=JSON.stringify(data); if(str===lastView)return;
@@ -70,11 +71,24 @@
     if(d.empty){state.title=d.title;state.archived=true;window.SwarmTeam.render(d,send);return}
     if(!d.room||!Array.isArray(d.members)||!Array.isArray(d.posts))throw Error("缺少蜂群数据");
     if(state.room && d.room!==state.room) throw Error("当前面板属于另一个蜂群");
-    if(!state.room){state.room=d.room;host.conversationId=d.room}
+    // The sidecar can poll before the MCP handshake. Its per-frame key must
+    // stay stable or the second poll resets the tab the user just selected.
+    // All actual reads and writes use the bound room returned by the host.
+    if(!state.room)state.room=d.room;
     if(d.after===0&&state.last>0&&d.total<state.last){state.posts=[];state.last=0}
     if(d.after>state.last)throw Error("缺少较早的消息");
+    const identities=JSON.stringify(d.members.map(m=>[m.route,m.name]));
+    if(rosterKey!==identities&&state.posts.length)
+      state.posts=window.SwarmIdentity.project({members:d.members,posts:state.posts}).posts;
+    rosterKey=identities;
     for(const post of d.posts)if(post.seq>state.last){state.posts.push(post);state.last=post.seq}
-    state.team=d.team;window.SwarmTeam.render(d,send);
+    state.team=d.team;state.editable=!!d.profile_editor;
+    window.SwarmProfile.bind({...d,posts:state.posts},{
+      call:async(name,args)=>value(await rpc("tools/call",{name,arguments:args})),
+      refresh:async()=>{lastSeen=0;await sync();reportView()},
+      notice,message:m=>toggleConversation(m.agent_id||m.name)
+    });
+    window.SwarmTeam.render(d,send);
     state.members=d.members;state.title=d.title;state.project=d.project;state.archived=!!d.archived;
     const mark=JSON.stringify([state.members,state.title,state.last,state.archived,d.team?.revision]);
     if(mark!==lastChange){version++;lastChange=mark}
@@ -113,7 +127,7 @@
     const members=state.members.map(m=>{
       const lead=m.name==="coordinator", killed=!lead&&m.status==="retired"&&!state.archived;
       const last=m.lastRead||0;
-      const role=lead?"coordinator":/^(monitor|narrator)(-\d+)?$/.test(m.name)?m.name.split("-")[0]:"worker";
+      const role=lead?"coordinator":/^(monitor|narrator)(-\d+)?$/.test(m.route)?m.route.split("-")[0]:"worker";
       const active=!state.archived&&!killed&&m.status==="active";
       return {name:m.name,conversation_id:m.agent_id||m.name,model:window.SwarmEffort.model(m),role,
         wake_mode:m.wake||"mentions",status:killed?"killed":active?"working":"waiting",wait_since:0,
@@ -155,6 +169,10 @@
     get("codex-body").value="";
     get("codex-error").textContent="";
     const history=get("codex-history");history.replaceChildren();
+    if(state.editable&&member.status!=="retired"){
+      const details=document.createElement("button");details.type="button";details.className="ghost-btn sm";
+      details.textContent="成员资料";details.onclick=()=>{box.close();window.SwarmProfile.open(label)};history.append(details)
+    }
     if(member.task&&member.task!==member.workspace){const task=document.createElement("p");task.textContent=member.task;history.append(task)}
     for(const p of state.posts.filter(p=>p.sender===label||p.to?.includes(label)||p.to?.includes("all")).slice(-80)){
       const row=document.createElement("div"),who=document.createElement("strong"),body=document.createElement("div");

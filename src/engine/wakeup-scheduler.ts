@@ -265,7 +265,8 @@ export class WakeupScheduler {
     // Set only by an explicit, single-member recovery request from the coordinator.
     recoverAuth?: boolean;
   }): Promise<{ turn: { id: string } } | { alreadyBusy: true }> {
-    const { swarm, member, input, resumeIfStopped = true } = params;
+    const { swarm, input, resumeIfStopped = true } = params;
+    let member=params.member;
     const backoffMs = this.options.activeWriterBackoffMs ?? 250;
     const sleep = (ms: number): Promise<void> =>
       ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve();
@@ -274,6 +275,8 @@ export class WakeupScheduler {
       const fresh=this.store.getMemberByInstanceId(swarm.swarmId,member.instanceId);
       if(!fresh || fresh.phase!=="RUNNING" || fresh.threadId!==member.threadId || this.shuttingDown ||
          this.store.getSwarm(swarm.swarmId)?.status!=="ACTIVE") return {alreadyBusy:true};
+      // A panel edit may have completed while this delivery was queued.
+      member=fresh;
       if(authBlocked(fresh) && !params.recoverAuth)throw authError();
       if(params.recoverAuth) {
         if(!authBlocked(fresh)||fresh.activeTurnId||fresh.runState==="working")return {alreadyBusy:true};
@@ -790,7 +793,7 @@ export class WakeupScheduler {
         pending,
         otherUnread,
         (seq) => this.store.getFullBrief(swarmId, seq)
-      );
+      )+(member.profile?.name?"\nYour current public handle is @"+member.profile.name+". Your existing thread and original address remain valid.":"");
 
       this.turnStartDeliveredSeq.set(key, sinceCursor);
       this.sentThrough.set(key,maxSeq);

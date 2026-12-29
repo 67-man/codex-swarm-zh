@@ -69,7 +69,7 @@ export class MentionRouter implements IMentionRouter {
     let all = false;
     const scannable = maskCodeSpans(text);
 
-    const tokenRegex = /@(#?)([A-Za-z0-9][A-Za-z0-9_-]{0,23})/g;
+    const tokenRegex = /@(#?)([A-Za-z0-9][A-Za-z0-9_-]{0,23}|[\p{Script=Han}][\p{Script=Han}A-Za-z0-9_-]{0,23}(?![\p{Script=Han}]))/gu;
     let match: RegExpExecArray | null;
     while ((match = tokenRegex.exec(scannable)) !== null) {
       const atIdx = match.index;

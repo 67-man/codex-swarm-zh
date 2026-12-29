@@ -10,20 +10,28 @@ import {effortLevels} from "./shared/effort.js";
 import type {SwarmStore} from "./store/swarm-store.js";
 import type {LifecycleManager} from "./engine/lifecycle-manager.js";
 import {canonicalizePath} from "./shared/paths.js";
-import {teamInput} from "./engine/team-coordinator.js";
-import {displayName} from "./shared/worker-name.js";
-const uri="ui://swarm-zh/v0.2.0-beta.2/board.html",mimeType="text/html;profile=mcp-app";
+import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engine/team-coordinator.js";
+import {memberLabel} from "./shared/worker-name.js";
+const uri="ui://swarm-zh/v0.2.0-beta.3/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
   "openai/ui":{entrypoints:[{type:"thread"}]}};
 const room=z.string().regex(/^[0-9a-f-]{36}$/);
 const open=z.strictObject({project:z.string().min(1),title:z.string().min(1).max(240).optional(),room:room.optional(),model:z.string().min(1).max(128).optional(),coordinator_effort:z.enum(effortLevels).optional().describe("当前主会话实际档位；未确认时省略。新建同模型成员默认继承。"),
-  team_mode:z.boolean().optional().describe("新建看板默认开启本对话的持续团队。用户只需临时蜂群时传 false。按 room 重看历史不会启用团队。")});
+  team_mode:z.literal(true).optional().describe("兼容旧版调用。打开蜂群就会持续协作，无需另开模式。")});
 const state=z.strictObject({room,after:z.number().int().nonnegative().default(0),mode:z.enum(["inline","fullscreen"]).optional()});
 const result=(d:unknown,ui=false)=>({structuredContent:d,content:[{type:"text",text:JSON.stringify(d)}],...(ui?{_meta:meta}:{})});
 const schema=(v:z.ZodType)=>z.toJSONSchema(v,{io:"input"});
-const direct=z.strictObject({room,name:z.string().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/),text:z.string().trim().min(1).max(8000)});
+const direct=z.strictObject({room,name:address,text:z.string().trim().min(1).max(8000)});
+const instance=z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/);
+const memberModels=z.strictObject({room,instance_id:instance});
+const editMember=z.strictObject({room,instance_id:instance,profile_version:z.number().int().nonnegative(),revision:z.number().int().positive().optional(),
+  original_model:z.string().min(1),original_effort:z.enum(effortLevels).nullable(),
+  name:z.string().trim().min(1).max(24).optional(),position:shortText.optional(),current_work:shortText.optional(),
+  groups:z.array(groupName).max(16).optional(),model:z.string().min(1).max(128).optional(),effort:z.enum(effortLevels).optional()});
+const editTeam=z.strictObject({room,revision:z.number().int().positive(),team_name:teamName.optional(),group_label:groupLabel.optional()});
+const appOnly={ui:{visibility:["app"]}};
 const finish=z.strictObject({
   room, expected_head_seq:z.number().int().positive().describe("全体验收后协调者最新的无收件人 done 序号。")
 });
@@ -33,15 +41,18 @@ const recovery=z.strictObject({
   worker_auth_restored:z.literal(true)
 });
 const tools=[
+ {name:"member_models",description:"只读查询本工作端可选模型及思考强度。",inputSchema:schema(memberModels),annotations:{readOnlyHint:true,openWorldHint:false},_meta:appOnly},
+ {name:"edit_member",description:"保存成员资料及下一轮模型设置。不发消息或启动成员。",inputSchema:schema(editMember),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:appOnly},
+ {name:"edit_team",description:"修改当前团队名及协作分类的称呼。",inputSchema:schema(editTeam),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:appOnly},
  {name:"team_context",description:"仅用于 UserPromptSubmit 的只读团队提醒，不传入用户消息。",inputSchema:schema(z.strictObject({session_id:z.string().min(1).max(144)})),
   annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"team_board",title:"蜂群 · 团队看板",description:"直接打开当前对话的团队侧栏或最近看板。无需 room，不创建或派发成员。",
   inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false},_meta:teamMeta},
- {name:"team_mode",title:"持续团队",description:"同一对话每轮工作先用 status 找回原班成员。enable 开启，organize 设置职责与小组，assign 按人或组派发有依赖的任务，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
+ {name:"team_mode",title:"持续团队",description:"同一对话每轮工作先用 status 找回原班成员。enable 开启，organize 用 group_label、groups 选择适合本任务的分类名称，设置 positions、current_work。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"finish_swarm",description:"仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。",inputSchema:schema(finish),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
  {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
- {name:"open_board",description:"新建内嵌蜂群看板默认开启持续团队，传绝对项目路径、目标标题和实际模型。只看已有房间传 project 和 room。临时蜂群用 team_mode=false。",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
+ {name:"open_board",description:"打开蜂群就持续协作。传绝对项目路径、目标标题和实际模型。只看已有房间传 project 和 room。",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
  {name:"view_state",description:"Embedded board synchronization only.",inputSchema:schema(state),annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"panel_status",description:"Check actual embedded UI handshake and active room before starting workers.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}}
 ];
@@ -86,8 +97,7 @@ export class NativePanel{
    const room=this.store.getSwarm(id)!;
    const team=this.lifecycle.teams.describeRoom(id);
    return {room:id,head_seq:room.headSeq,project:room.cwd,title:room.title,...team,
-     next_step:team?.closed_at_ms?"已关闭，保留历史。":team?.paused?"已暂停，先核对进度。":
-       "先查队列和回帖，本轮有新工作时主动按固定成员或小组分工，已有的任务不要重复派发。"};
+     next_step:team?.closed_at_ms?"已关闭，保留历史。":this.lifecycle.nextStep(id)};
  }
  resourceRead(u:unknown){
    if(u!==uri&&u!==teamUri)throw Error("Unknown panel");
@@ -110,15 +120,59 @@ export class NativePanel{
      const review=m.logicalName.startsWith("verifier")||initial?.startsWith("@"+m.logicalName+" "+policy+"\n"+reviewPolicy+"\n[任务]\n");
      const fallback=initial?visibleBrief(initial).replace(/^@[a-z0-9_-]+ /i,"").slice(0,320):undefined;
      return {name:names.get(m.instanceId),agent_id:m.threadId,model:m.model,effort:m.effort,reported_effort:this.lifecycle.reportedEffort(m.threadId,m.model),role:m.role==="coordinator"?"协调者":review?"独立验证":"执行者",
-     display_name:displayName(names.get(m.instanceId)!), responsibility:info.get(m.instanceId)?.responsibility,
+     instance_id:m.instanceId,profile_version:m.profile?.version??0,
+     display_name:m.isCurrentAlias?memberLabel(m):m.instanceId,
+     handle:m.isCurrentAlias?m.profile?.name:undefined,
+     position:info.get(m.instanceId)?.position??m.profile?.position,
+     current_work:info.get(m.instanceId)?.current_work??(m.profile?.workTurn===m.lastCompletedTurnId?m.profile?.work:undefined),
+     work_note:info.get(m.instanceId)?.work_note??(m.profile?.workTurn===m.lastCompletedTurnId?m.profile?.work:undefined),
+     next_settings:!!m.profile?.pending&&m.profile.pending.model===m.model&&m.profile.pending.effort===m.effort&&
+       ((!!m.activeTurnId&&m.activeTurnId===m.profile.pending.turn)||this.lifecycle.reportedEffort(m.threadId,m.model)!==m.effort),
+     responsibility:info.get(m.instanceId)?.responsibility,
      task:authBlocked(m)?AUTH_NOTICE:info.get(m.instanceId)?.task??r.plan?.tasks?.[m.logicalName]??fallback??(m.role==="coordinator"?r.title:"等待分工"),status:m.phase==="KILLED"?"retired":m.lastErrorCode?"blocked":m.runState==="working"?"active":"standby",lastRead:m.lastReadSeq,phase:m.runState,wake:m.wakeMode,workspace:m.workspaceMode};
    });
    const posts=this.store.queryMessages({swarmId:id,since:after,limit:60,includeBriefBodies:true}).map(p=>({
      seq:p.seq,ts:p.createdAtMs,body:p.kind==="brief"?visibleBrief(p.fullBriefText||p.bodyText):p.bodyText,sender:names.get(p.senderInstanceId)??p.senderName,kind:p.kind,channel:p.channel,
      to:p.mentions.length?p.mentions.map(x=>names.get(x.targetInstanceId)??x.mentionToken.replace(/^@/,"")):p.bodyText.includes("@all")?["all"]:[]}));
-   return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,team,archived:id!==this.active||r.status!=="ACTIVE"};
+   return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,team,profile_editor:true,archived:id!==this.active||r.status!=="ACTIVE"};
+ }
+ private requireLivePanel(id:string){
+   const v=this.viewed.get(id),r=this.store.getSwarm(id);
+   if(!v||Date.now()-v.time>30000||this.active!==id||this.lastRoom!==id||r?.status!=="ACTIVE"||
+      r.cwd!==this.project||!this.thread||r.coordinatorThreadId!==this.thread||
+      (this.store.teamState(id)&&!this.store.ownsTeam(id,this.bridge)))
+     throw Error("请回到本对话中已连接的活动看板。历史看板只读。");
  }
  async special(name:string,raw:unknown){
+   if(name==="member_models"){
+     const p=memberModels.parse(raw);this.requireLivePanel(p.room);
+     const m=this.store.getMemberByInstanceId(p.room,p.instance_id);
+     if(m?.phase!=="RUNNING"||!m.isCurrentAlias||m.role!=="worker"||m.lastErrorCode)throw Error("当前成员不可更改模型。");
+     const models=await this.lifecycle.memberModels();
+     this.requireLivePanel(p.room);
+     return result({models});
+   }
+   if(name==="edit_team"){
+     const p=editTeam.parse(raw);this.requireLivePanel(p.room);
+     await this.lifecycle.changeTeam(p.room,{...p,action:"organize"});
+     return result({saved:true});
+   }
+   if(name==="edit_member"){
+     const p=editMember.parse(raw);this.requireLivePanel(p.room);
+     if((p.model===undefined)!==(p.effort===undefined))throw Error("请选择模型和思考强度。");
+     if(p.model&&p.effort){
+       const m=this.store.getMemberByInstanceId(p.room,p.instance_id);
+       if(m?.role!=="worker"||!m.isCurrentAlias||m.phase!=="RUNNING"||m.lastErrorCode)throw Error("仅可调整正常在队的工作成员。");
+       const models=await this.lifecycle.memberModels();
+       if(!models.some(x=>x.model===p.model&&x.efforts.includes(p.effort!)))
+         throw Error("工作端不支持该模型和思考强度组合，未保存。");
+     }
+     await this.lifecycle.editWorkerProfile(p.room,p.instance_id,()=>{
+       this.requireLivePanel(p.room);
+       this.store.saveProfile(p.room,this.bridge,p);
+     });
+     return result({saved:true,next_turn:!!p.model});
+   }
    if (name==="team_context") {
      const {session_id}=z.strictObject({session_id:z.string().min(1).max(144)}).parse(raw);
      if(this.thread && this.thread!==session_id)return result({});
@@ -128,7 +182,7 @@ export class NativePanel{
      // Never inject board text, names, or model output into developer context.
      return result({hookSpecificOutput:{hookEventName:"UserPromptSubmit",
        additionalContext:paused?"当前对话有一支已暂停的蜂群团队。保留原成员，除非用户要求继续，不派发任务。":
-       "仅对主会话生效。当前对话已开启蜂群团队模式。若本轮有项目工作，先用 team_mode 的 status 读回团队及队列，主动让原成员继续分工、交接与复验，不等待用户再提醒。纯问答、查看、暂停、禁止委派时不要派工。"}});
+       "仅对主会话生效。当前蜂群持续协作。每轮项目工作先读 team_mode status。明确下一步时预排队列；每位成员交付后立即核对、返修、交接或分配未完成项，无须等待其他人。回到总目标确认验收后才待命，已在队列的任务不重复派。纯问答、查看、暂停、禁止委派时不要派工。"}});
    }
    if(name==="team_board"){
      z.strictObject({}).parse(raw);
@@ -168,13 +222,10 @@ export class NativePanel{
      if(!path.isAbsolute(a.project)||!fs.statSync(a.project).isDirectory())throw Error("Absolute project directory required.");
      const project=canonicalizePath(a.project);
      let id=a.room;
-     if (a.team_mode&&!this.thread) throw Error("TEAM_ID_MISSING: 宿主未提供当前对话编号，不能安全创建长期团队。");
+     if ((!a.room||a.team_mode)&&!this.thread) throw Error("TEAM_ID_MISSING: 宿主未提供当前对话编号，不能安全创建长期团队。");
      const bound=this.thread?this.store.teamForThread(this.thread):null;
-     // Only a new, host-bound board opts in by default. Reopening a card
-     // must never promote history or silently convert an existing one-off.
-     const startTeam=a.team_mode ?? (!!this.thread && !a.room && !bound && !this.active);
-     if(a.team_mode===false && bound && (!id||id===bound.swarmId))
-       throw Error("TEAM_RETAINED: 当前团队已开启。如需改为临时蜂群，请先按用户要求关闭原团队。");
+     // Every new swarm is a persistent team. Viewing old records is read-only.
+     const startTeam=!!a.team_mode||(!a.room&&!bound);
      if(bound&&!id) {
        if(bound.cwd!==project)throw Error("TEAM_SCOPE: 本对话已经绑定其他项目。");
        id=bound.swarmId;

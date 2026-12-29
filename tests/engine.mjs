@@ -176,7 +176,7 @@ test("automatic English worker names reserve explicit names and keep a reviewer'
  await assert.rejects(add([{name:"ALICE",brief:"invalid"}]),/already active/);
 });
 
-test("team defaults apply per conversation, keep explicit temporary rooms and history unchanged",async t=>{
+test("one continuous team per host conversation; opening history never upgrades a legacy room",async t=>{
  const {runner,store,calls}=suite(t,0);
  runner.roster.deps.workspaces.detectGitRepoRoot=async()=>null;
  const open={project,title:"Test",model:"test-only"};
@@ -184,18 +184,12 @@ test("team defaults apply per conversation, keep explicit temporary rooms and hi
  const fresh=(await lead.special("open_board",open)).structuredContent;
  assert.equal(fresh.team.enabled,true);assert.equal(fresh.team.roster.length,1);
  assert.equal((await lead.special("team_mode",{action:"status"})).structuredContent.room,fresh.room);
- await assert.rejects(lead.special("open_board",{...open,team_mode:false}),/TEAM_RETAINED/);
- const temp=new NativePanel(store,runner,"once","one-off");
- const one=(await temp.special("open_board",{...open,team_mode:false})).structuredContent;
- assert(!one.team);
- assert(!(await temp.special("open_board",{project,room:one.room})).structuredContent.team);
- assert(!(await temp.special("team_mode",{action:"status"})).structuredContent.enabled);
+ await assert.rejects(lead.special("open_board",{...open,team_mode:false}));
  const guest=new NativePanel(store,runner,"guest",null);
- const read=(await guest.special("open_board",{project,room:one.room})).structuredContent;
+ const read=(await guest.special("open_board",{project,room:sid})).structuredContent;
  assert(read.archived&&!read.team);
+ await assert.rejects(guest.special("open_board",open),/TEAM_ID_MISSING/);
  await assert.rejects(guest.special("open_board",{...open,team_mode:true}),/TEAM_ID_MISSING/);
- assert(!(await guest.special("open_board",open)).structuredContent.team);
- assert.equal((await temp.special("team_mode",{action:"enable",room:one.room})).structuredContent.enabled,true);
  assert.equal(calls.length,0);
 });
 
@@ -432,6 +426,125 @@ async function resident(t,n=2) {
  };
  return {...fixture,team,act,postResult};
 }
+
+async function boardTeam(t,n=3){
+ const base=await resident(t,n);
+ const {runner,store}=base;
+ const panel=new NativePanel(store,runner,caller.bridgeSessionId,caller.codexThreadId);
+ panel.bindHost(caller.codexThreadId);
+ const rpc=async(method,args={})=>(await panel.special(method,args)).structuredContent;
+ const read=()=>rpc("view_state",{room:sid,mode:"inline"});
+ const first=await read();
+ const edit=async (index,changes,snapshot)=>{
+   const d=snapshot||await read(),m=d.members[index];
+   return rpc("edit_member",{room:sid,instance_id:m.instance_id,revision:d.team.revision,profile_version:m.profile_version,
+     original_model:m.model,original_effort:m.effort,...changes});
+ };
+ return {...base,panel,rpc,read,edit,first};
+}
+test("a team name persists independently of goals and classifications can be freely named",async t=>{
+ const {first,read,rpc,store,runner,team,calls,history}=await boardTeam(t);
+ assert.match(first.team.team_name,/^[A-Za-z]+ [A-Za-z]+$/);
+ const before=history().length;
+ const out=await rpc("edit_team",{room:sid,revision:first.team.revision,team_name:"晚风剧场",group_label:"制作环节"});
+ assert.equal(out.saved,true);
+ assert.equal(team().team_name,"晚风剧场");assert.equal(team().group_label,"制作环节");
+ await assert.rejects(rpc("edit_team",{room:sid,revision:first.team.revision,team_name:"old"}),/TEAM_CHANGED/);
+ await rpc("team_mode",{action:"organize",room:sid,revision:team().revision,
+  groups:[{name:"剪辑",members:["member1","member2"]},{name:"调色",members:["member2","member3"]}],
+  positions:{member1:"剪辑师",coordinator:"导演"},current_work:{coordinator:"核对样片"}});
+ const view=await read();
+ assert.equal(view.title,first.title);assert.equal(view.team.roster[0].current_work,"核对样片");
+ assert.equal(view.team.roster[0].position,"导演");assert.equal(view.members[1].position,"剪辑师");
+ assert.equal(view.team.groups.length,2);
+ assert.equal(history().length,before);assert.equal(calls.length,0);
+ store.releaseTeams(caller.bridgeSessionId);
+ const other=new NativePanel(store,runner,"new-service",caller.codexThreadId);
+ other.bindHost(caller.codexThreadId);
+ assert.equal((await other.special("team_board",{})).structuredContent.team.team_name,"晚风剧场");
+});
+test("Chinese renames are atomic and route from both names to the same original thread",async t=>{
+ const {edit,read,first,team,rpc,store,get,history,calls,postResult}=await boardTeam(t);
+ const original=get(1),text=history()[0].bodyText;
+ await edit(1,{name:"小雨",position:"设计师",groups:["制图","动效"],current_work:"画图标"});
+ const view=await read();
+ assert.equal(view.members[1].display_name,"小雨");
+ assert.equal(view.team.roster[1].display_name,"小雨");
+ assert.equal(view.team.roster[1].thread_id,original.threadId);
+ assert.equal(view.team.roster[1].instance_id,original.instanceId);
+ assert.equal(history()[0].bodyText,text);
+ await assert.rejects(edit(1,{name:"过期改名"},first),/TEAM_CHANGED/);
+ await assert.rejects(edit(2,{name:"小雨",groups:["非法重复"]}),/名字/);
+ await assert.rejects(edit(1,{name:"all"}),/保留名/);
+ await assert.rejects(edit(0,{name:"Leader"}),/主会话/);
+ assert.equal(team().groups.length,2);
+ assert.equal(calls.length,0);
+ const router=new MentionRouter(store);
+ const resolve=text=>router.resolveRecipients({swarmId:sid,senderInstanceId:"coordinator#1",channel:"main",text});
+ assert.deepEqual(resolve("@小雨，请核对 @member1 的结果").map(x=>x.member.threadId),[original.threadId]);
+ assert.equal(resolve("参考 "+String.fromCharCode(96)+"@小雨"+String.fromCharCode(96)+" 和 a@小雨.com").length,0);
+ await rpc("team_mode",{action:"organize",room:sid,revision:team().revision,positions:{"小雨":"美术指导"}});
+ await rpc("team_mode",{action:"assign",room:sid,revision:team().revision,tasks:[{member:"小雨",summary:"整理图标",text:"整理图标并提交资产清单。"}]});
+ assert.equal(team().roster[1].current_work,"整理图标");
+ await postResult(1);
+ await edit(1,{name:"Daisy",groups:["剪辑"]});
+ assert.equal(resolve("@小雨 复核")[0].member.threadId,original.threadId);
+ assert.equal(resolve("@daisy check")[0].member.threadId,original.threadId);
+ assert.equal(team().roster[1].current_work,undefined);
+ assert.deepEqual(team().groups.map(g=>g.name),["剪辑"]);
+ assert.equal(team().roster[1].position,"美术指导");
+});
+test("real handoff links survive each predecessor and distinguish waiting from delivery",async t=>{
+ const {team,act,postResult,edit}=await boardTeam(t);
+ await act("assign",{tasks:[
+   {member:"member1",text:"实现页面"},{member:"member2",text:"编写接口"},
+   {member:"member3",text:"检查结果",summary:"联调",after:[1,2]}]});
+ assert.deepEqual(team().handoffs.map(h=>[h.from,h.to,h.state]),[["member1","member3","waiting"],["member2","member3","waiting"]]);
+ assert.equal(team().roster[3].state,"queued");assert.equal(team().roster[3].current_work,"联调");
+ await postResult(1);
+ assert.deepEqual(team().handoffs.map(h=>h.state),["delivered","waiting"]);
+ assert(team().handoffs[0].reply>0);
+ await edit(2,{name:"苏叶",groups:["开发"]});
+ await postResult(2);
+ assert(team().handoffs.every(h=>h.reply>0&&h.state==="delivered"));
+ await postResult(3);
+ assert(team().handoffs.every(h=>h.state==="done"));assert.equal(team().completed,3);
+});
+test("member edits validate the model catalog, never wake a worker, and apply to the next actual task",async t=>{
+ const {mock,rpc,read,get,team,edit,calls,act,postResult}=await boardTeam(t,1);
+ const sent=[];
+ mock.request=async(method,args)=>{
+  if(method==="model/list")return args.cursor?{data:[{id:"new-model",supportedReasoningEfforts:[{reasoningEffort:"persistent"},{reasoningEffort:"low"}]}]}:
+    {data:[{id:"retired",hidden:true,supportedReasoningEfforts:[{reasoningEffort:"high"}]}],nextCursor:"next"};
+  if(method==="turn/start"){sent.push(args);return {turn:{id:"new-"+sent.length}}}
+  throw Error("Unexpected call "+method);
+ };
+ const models=await rpc("member_models",{room:sid,instance_id:get().instanceId});
+ assert.deepEqual(models.models.map(m=>m.model),["new-model"]);
+ await assert.rejects(edit(1,{model:"new-model",effort:"xhigh",name:"不该保存"}),/不支持/);
+ assert.equal(team().roster[1].display_name,"member1");
+ await assert.rejects(edit(1,{model:"retired",effort:"high"}),/不支持/);
+ await assert.rejects(edit(1,{model:"new-model"}),/选择/);
+ await edit(1,{model:"new-model",effort:"persistent"});
+ assert.equal(sent.length,0);assert.equal(calls.length,0);
+ const before=await read();
+ assert(before.members[1].next_settings);
+ await act("assign",{tasks:[{member:"member1",text:"first"}]});
+ await waitFor(()=>!!get().activeTurnId);
+ assert.equal(sent[0].model,"new-model");assert.equal(sent[0].effort,"persistent");
+ const id=get().activeTurnId;
+ await edit(1,{effort:"low",model:"new-model"});
+ assert.equal(get().activeTurnId,id);assert.equal(sent.length,1);
+ await postResult(1);
+ await act("assign",{tasks:[{member:"member1",text:"second"}]});
+ await waitFor(()=>!!get().activeTurnId);
+ assert.equal(sent[1].effort,"low");assert.equal(sent[1].threadId,sent[0].threadId);
+ await postResult(1);
+ const d=await read();
+ await act("close",{confirm_close:true,expected_head_seq:team().head_seq??(await read()).total});
+ await assert.rejects(edit(1,{name:"after"},d),/只读/);
+});
+
 
 test("300 real queue handoffs keep a fixed identity and bounded history without idle eviction",async t=>{
  const {team,act,postResult,runner,store,get,calls}=await resident(t,1);

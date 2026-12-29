@@ -5,19 +5,28 @@ import type {TeamState, TeamJob} from "../shared/team.js";
 import type {SwarmStore} from "../store/swarm-store.js";
 import type {WakeupScheduler} from "./wakeup-scheduler.js";
 import {authBlocked} from "../shared/worker-auth.js";
-import {displayName} from "../shared/worker-name.js";
+import {handlePattern,memberLabel,matchesMember} from "../shared/worker-name.js";
 
-const name = z.string().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/);
-const label = z.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
-const group = z.strictObject({name:label,members:z.array(name).min(1).max(16)});
+export const address = z.string().trim().toLowerCase().regex(handlePattern);
+const name=address;
+export const groupName = z.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
+export const teamName=z.string().trim().min(1).max(36).regex(/^[^\p{Cc}\p{Cf}]+$/u);
+export const groupLabel=z.string().trim().max(16).regex(/^[^\p{Cc}\p{Cf}]*$/u);
+export const shortText=z.string().trim().max(32).regex(/^[^\p{Cc}\p{Cf}]*$/u);
+const group = z.strictObject({name:groupName,members:z.array(name).min(1).max(16)});
 const assignment = z.strictObject({
-  member:name.optional(), group:label.optional(), text:z.string().trim().min(1).max(6000),
+  member:name.optional(), group:groupName.optional(), text:z.string().trim().min(1).max(6000),
+  summary:shortText.optional().describe("显示在蜜蜂名字下面的当前工作。用 4–10 字动宾短语，如「联调登录接口」。"),
   after:z.array(z.number().int().positive()).max(24).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
 });
 export const teamInput = z.strictObject({
   action:z.enum(["status","enable","organize","assign","pause","resume","resolve","close"]),
   room:z.string().uuid().optional(), revision:z.number().int().positive().optional(),
-  groups:z.array(group).max(16).optional().describe("完整小组清单，成员使用固定英文标识。"),
+  team_name:teamName.optional().describe("仅在用户要求改名时填写，中英文均可。默认生成随机英文队名。"),
+  group_label:groupLabel.optional().describe("按任务自选分类称呼，如制作环节、交付模块、研究方向。没有必要就留空。"),
+  groups:z.array(group).max(16).optional().describe("完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
+  positions:z.record(name,shortText).optional().describe("每位成员在项目中的简短职位，只在详情展示。"),
+  current_work:z.record(name,shortText).optional().describe("更新本轮工作短句，包括 coordinator。仅更新显示，不会派发任务。"),
   roles:z.record(name,z.string().trim().min(1).max(320)).optional().describe("按成员标识更新长期职责，包括 coordinator。"),
   tasks:z.array(assignment).min(1).max(24).optional().describe("给单人 member 或整个 group 派工。每项仅选一个目标，同一成员按顺序接力。"),
   job:z.number().int().positive().optional(), outcome:z.enum(["retry","accept","cancel"]).optional(),
@@ -34,7 +43,11 @@ function finishJob(team: TeamState, job: TeamJob, done: boolean) {
       if (!done) finishJob(team,next,false);
       else {
         next.after = next.after.filter(id => id !== job.id);
-        if (job.reply) (next.sources ??= []).push(job.reply);
+        if (job.reply) {
+          (next.sources ??= []).push(job.reply);
+          const prev=next.predecessors?.find(p=>p.id===job.id);
+          if(prev)prev.reply=job.reply;
+        }
       }
     }
   }
@@ -64,15 +77,37 @@ export class TeamCoordinator {
     const state=this.store.teamState(room);
     if (!state || state.closedAt) return;
     const roster=this.store.listMembers(room,{includeKilled:false});
-    if (roster.every(m => state.names[m.instanceId]===displayName(m.logicalName) && state.roles[m.instanceId])) return;
+    if (roster.every(m => state.names[m.instanceId]===memberLabel(m) && state.roles[m.instanceId])) return;
     const current=this.store.getSwarm(room)!;
     this.store.changeTeam(room,this.bridge(room),undefined,t=>{
       for(const m of roster){
-        t.names[m.instanceId]=displayName(m.logicalName);
+        t.names[m.instanceId]=memberLabel(m);
         if(t.roles[m.instanceId]) continue;
         const plan=current.plan?.tasks?.[m.logicalName];
         t.roles[m.instanceId]=plan || briefs?.get(m.instanceId)?.trim().slice(0,320) || (m.role==="coordinator" ? "分工、整合与验收" :
           m.logicalName.startsWith("verifier") ? "独立验证与复验" : "执行与自测");
+      }
+    });
+  }
+
+  startAssignments(room:string,batch:Array<{member:MemberRecord;briefSeq:number;briefText:string;
+    summary?:string;nextSteps?:Array<{summary:string;text:string}>}>) {
+    const planned=batch.filter(row=>row.nextSteps?.length!==0);
+    if(!planned.length)return;
+    this.store.changeTeam(room,this.bridge(room),undefined,t=>{
+      const batchId=t.nextId;
+      for(const entry of planned){
+        const owner=entry.member.instanceId;
+        let previous=t.nextId++;
+        t.jobs.push({id:previous,owner,batch:batchId,initial:true,seq:entry.briefSeq,after:[],
+          text:entry.briefText.split("\n[任务]\n").at(-1)!.trim().slice(0,6000),summary:entry.summary,
+          state:"running",checkOnDelivery:entry.nextSteps===undefined});
+        for(const step of entry.nextSteps??[]){
+          const id=t.nextId++;
+          t.jobs.push({id,owner,batch:batchId,summary:step.summary,text:step.text,state:"queued",
+            after:[previous],predecessors:[{id:previous,owner}]});
+          previous=id;
+        }
       }
     });
   }
@@ -94,20 +129,38 @@ export class TeamCoordinator {
     const pending=state.jobs.filter(j=>!terminal(j));
     return {
       enabled:!state.closedAt, paused:state.paused, revision:state.revision, started_at_ms:state.startedAt,
+      team_name:state.teamName,group_label:state.groupLabel||"",
       completed:state.completed, closed_at_ms:state.closedAt,
       groups:state.groups.map(g=>({name:g.name,members:g.members.map(alias)})),
       roster:live.map(m=>{
         const id=m.instanceId;
         const current=pending.find(j=>j.owner===id && j.state==="running");
         const review=pending.find(j=>j.owner===id && j.state==="review");
+        const latest=state.jobs.findLast(j=>j.owner===id&&j.state==="done"&&j.reply!==undefined&&j.reply===m.lastPostSeq);
         const role=state.roles[id] ?? room.plan?.tasks?.[m.logicalName] ?? "协作";
-        return {name:m.logicalName,display_name:displayName(m.logicalName),instance_id:id,thread_id:m.threadId,
-          responsibility:role, task:current?.text ?? review?.text ?? (m.role==="coordinator"&&role==="分工、整合与验收" ? room.title : role),
-          state:m.lastErrorCode?"blocked":m.runState==="working"?"working":review?"review":current?"queued":"standby",
+        const queued=pending.find(j=>j.owner===id&&j.state==="queued");
+        const job=current??review??(m.runState!=="working"?queued:undefined);
+        const note=state.work?.[id];
+        const noteText=note&&note.turn===m.lastCompletedTurnId&&note.job===current?.id?note.text:undefined;
+        const position=state.positions?.[id]??m.profile?.position;
+        return {name:m.logicalName,display_name:memberLabel(m),instance_id:id,thread_id:m.threadId,
+          position:position||(m.role==="coordinator"?"协调者":undefined),
+          current_work:noteText||job?.summary||undefined,
+          work_note:noteText,job_id:job?.id,last_work:latest?.summary||latest?.text?.slice(0,60),
+          responsibility:role, task:job?.text ?? (m.role==="coordinator"&&role==="分工、整合与验收" ? room.title : role),
+          state:m.lastErrorCode?"blocked":m.runState==="working"?"working":review?"review":job?"queued":"standby",
           pending:pending.filter(j=>j.owner===id&&j.state==="queued").length, last_post_seq:m.lastPostSeq,
           last_error_code:m.lastErrorCode, resume_on_demand:m.role==="worker" && m.runState==="stopped"&&!m.lastErrorCode};
       }),
-      tasks:pending.map(j=>({...j,owner:alias(j.owner)})),
+      tasks:pending.map(j=>({...j,owner:alias(j.owner),predecessors:j.predecessors?.map(p=>({...p,owner:alias(p.owner)}))})),
+      handoffs:state.jobs.filter(j=>j.state!=="cancelled"&&(j.state!=="done"||
+        (j.batch??j.id)===(state.jobs.at(-1)?.batch??state.jobs.at(-1)?.id))).flatMap(j=>{
+        const previous=j.predecessors??state.jobs.filter(p=>j.after.includes(p.id)||(p.reply&&j.sources?.includes(p.reply)));
+        return previous.filter(p=>p.owner!==j.owner).map(p=>({
+          from:alias(p.owner),to:alias(j.owner),source:p.id,target:j.id,reply:p.reply,
+          state:j.after.includes(p.id)?"waiting":j.state==="done"?"done":"delivered"
+        }));
+      }),
       recent:state.jobs.filter(terminal).slice(-6).map(j=>({id:j.id,owner:alias(j.owner),state:j.state,seq:j.seq,reply:j.reply})),
     };
   }
@@ -128,7 +181,7 @@ export class TeamCoordinator {
     const bridge=this.bridge(room);
     const workers=this.workers(room);
     const member=(n:string) => {
-      const m=workers.find(w=>w.logicalName===n);
+      const m=workers.find(w=>matchesMember(w,n));
       if (!m) throw Error("TEAM_MEMBER: 未找到在队成员 "+n);
       return m;
     };
@@ -136,17 +189,27 @@ export class TeamCoordinator {
     const out=this.store.changeTeam(room,bridge,input.revision,(t,append,clearInterruption)=>{
       switch(input.action){
         case "organize": {
-          if (!input.groups && !input.roles) throw Error("请提供分组或职责。");
+          if (!input.groups && !input.roles && !input.positions && !input.current_work &&
+            !input.team_name && input.group_label===undefined)throw Error("请提供团队名、协作分类、职位或当前工作。");
+          if(input.team_name)t.teamName=input.team_name;
+          if(input.group_label!==undefined)t.groupLabel=input.group_label;
           if (input.groups) {
             if (new Set(input.groups.map(g=>g.name)).size!==input.groups.length) throw Error("组名不能重复。");
             t.groups=input.groups.map(g=>({name:g.name,members:[...new Set(g.members.map(n=>member(n).instanceId))]}));
           }
           for(const [n,role] of Object.entries(input.roles??{})) t.roles[n==="coordinator"?LEAD:member(n).instanceId]=role;
+          for(const [n,position] of Object.entries(input.positions??{}))
+            (t.positions??={})[n==="coordinator"?LEAD:member(n).instanceId]=position;
+          for(const [n,text] of Object.entries(input.current_work??{})){
+            const m=n==="coordinator"?this.store.getMemberByInstanceId(room,LEAD)!:member(n);
+            (t.work??={})[m.instanceId]={text,turn:m.lastCompletedTurnId,job:t.jobs.find(j=>j.owner===m.instanceId&&j.state==="running")?.id};
+          }
           break;
         }
         case "assign": {
           if (!input.tasks?.length) throw Error("请提供任务。");
           const rows:number[][]=[];
+          const batchId=t.nextId;
           for(const item of input.tasks) {
             if (!!item.member===!!item.group) throw Error("每项选择 member 或 group 作为目标。");
             const targets=item.member?[member(item.member).instanceId]:t.groups.find(g=>g.name===item.group)?.members;
@@ -160,7 +223,8 @@ export class TeamCoordinator {
               const m=workers.find(w=>w.instanceId===owner);
               if(!m?.threadId||authBlocked(m)||m.lastErrorCode) throw Error("成员缺失或受阻，不能把分工转给替代线程。");
               const id=t.nextId++;
-              t.jobs.push({id,owner,after:[...after],text:item.text,state:"queued"});
+              t.jobs.push({id,owner,batch:batchId,after:[...after],text:item.text,summary:item.summary||undefined,state:"queued",
+                predecessors:after.map(source=>({id:source,owner:t.jobs.find(j=>j.id===source)!.owner}))});
               batch.push(id);
             }
             rows.push(batch);
@@ -181,7 +245,7 @@ export class TeamCoordinator {
               clearInterruption(m.instanceId);
               m.lastErrorCode=null;
             }
-            j.state="queued"; delete j.seq; delete j.reply;
+            j.state="queued";delete j.initial;delete j.checkOnDelivery;delete j.seq;delete j.reply;
           } else {
             if(input.outcome==="accept"&&(j.state!=="review" || m?.lastErrorCode || !j.reply))
               throw Error("只能验收已有回帖且无错误的待核对任务。");
@@ -227,7 +291,7 @@ export class TeamCoordinator {
       const role=t.roles[m.instanceId]??"";
       const sources=job.sources?.length?"\n先读前序交付 "+job.sources.map(x=>"#"+x).join("、")+"。":"";
       const record=append({swarmId:room,kind:"contract",senderName:"coordinator",senderInstanceId:LEAD,
-        text:"@"+m.logicalName+" [团队任务 T"+job.id+"] "+job.text+
+        text:"@"+(m.profile?.name??m.logicalName)+" [团队任务 T"+job.id+"] "+job.text+
           sources+"\n职责："+role+"。完成后用 done 向 @coordinator 回报，引用本帖 #序号并附验证结果。受阻时发 blocker。",
         mentions:[{targetInstanceId:m.instanceId,mentionToken:"@"+m.logicalName}]});
       job.seq=record.seq;
@@ -250,7 +314,19 @@ export class TeamCoordinator {
         const last=m.lastPostSeq && m.lastPostSeq>j.seq?this.store.getMessagesBySeqs(room,[m.lastPostSeq])[0]:null;
         if(last?.senderInstanceId===m.instanceId) j.reply=last.seq;
         if(ok && last?.kind==="done" && last.senderInstanceId===m.instanceId &&
-          new RegExp("#"+j.seq+"(?![0-9])").test(last.bodyText)) finishJob(t,j,true);
+          new RegExp("#"+j.seq+"(?![0-9])").test(last.bodyText)) {
+          finishJob(t,j,true);
+          // One bounded verification of the initial delivery. A concrete
+          // queue, another direct handoff or a pause always takes precedence.
+          if(j.initial&&j.checkOnDelivery&&!otherMentions&&!t.paused&&!m.lastErrorCode&&
+              !t.jobs.some(x=>!terminal(x)&&(x.owner===j.owner||x.predecessors?.some(p=>p.owner===j.owner)))&&
+              !last.mentions.some(x=>x.targetInstanceId!==LEAD&&x.targetInstanceId!==j.owner)&&
+              t.jobs.filter(x=>!terminal(x)).length<64){
+            t.jobs.push({id:t.nextId++,owner:j.owner,batch:j.batch,after:[],state:"queued",summary:"核对交付证据",
+              sources:[last.seq],predecessors:[{id:j.id,owner:j.owner,reply:last.seq}],
+              text:"对照首轮任务 #"+j.seq+" 与刚才的交付，检查是否有未覆盖的验收条件。仅核对已有成果与证据，遵守首轮全部限制；不写文件、不联网、不重复已做的检查。简短报告证据和未解决项，交回主会话决定后续。"});
+          }
+        }
         else j.state="review";
       }
       if(!t.paused && ok) this.dispatch(t,this.workers(room),room,append,launch,otherMentions?undefined:m.instanceId);

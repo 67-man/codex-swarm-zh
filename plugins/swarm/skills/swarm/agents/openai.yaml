@@ -1,6 +1,6 @@
 interface:
   display_name: "蜂群 · Swarm"
-  short_description: "默认持续团队，成员共用英文名与蜜蜂头像，正文一键打开侧边栏"
+  short_description: "打开即持续协作，工作蜂巢显示分工、交接和可编辑成员信息"
   default_prompt: "用 $swarm 按目标分工，在本对话里复用原班成员持续协作。"
   brand_color: "#B1780D"
 policy:

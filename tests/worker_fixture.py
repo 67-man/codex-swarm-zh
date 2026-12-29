@@ -66,8 +66,8 @@ enabled = false
             rpc("initialize",protocolVersion="2025-11-25")
             print('tools',[t['name'] for t in rpc("tools/list")['tools']],flush=True)
             assert 'ui/initialize' in rpc('resources/read',uri=rpc('resources/list')['resources'][0]['uri'])['contents'][0]['text']
-            room=call('open_board',project=str(project),title='fixture',team_mode=False,model='gpt-6.3-astra',coordinator_effort='persistent')['room']
-            team=[dict(name=n,brief='Test posting',sandbox='read-only') for n in ['alpha']]
+            room=call('open_board',project=str(project),title='fixture',model='gpt-6.3-astra',coordinator_effort='persistent')['room']
+            team=[dict(name=n,brief='Test posting',next_steps=[],sandbox='read-only') for n in ['alpha']]
             try:call('swarm',action='add',members=team)
             except ValueError as e:assert 'PANEL_NOT_CONNECTED' in str(e)
             else:raise AssertionError('No UI guard')
@@ -91,13 +91,13 @@ enabled = false
                 if len(first['members'])==2 and first['members'][1]['status']=='standby' and any(m['sender']=='alpha' for m in first['posts']):break
                 time.sleep(.15)
             print("first",len(Local.calls),[(m["name"],m["effort"],m["reported_effort"]) for m in first["members"]]);assert len(Local.calls)==2
-            added=call('swarm',action='add',members=[dict(name='verifier',brief='Peer wake',sandbox='read-only')])
+            added=call('swarm',action='add',members=[dict(name='verifier',brief='Peer wake',next_steps=[],sandbox='read-only')])
             assert Local.verifier_started.wait(15)
             original={item['name']:item['thread_id'] for item in out['added']+added['added']}
             checkpoint=call('post_message',kind='done',text='A delivered. B still working.')
             assert 'verifier' in checkpoint['next_step']
-            try:call('finish_swarm',room=room,expected_head_seq=checkpoint['seq'])
-            except ValueError as e:assert '工作中' in str(e)
+            try:call('team_mode',action='close',room=room,revision=call('team_mode',action='status')['revision'],confirm_close=True,expected_head_seq=checkpoint['seq'])
+            except ValueError as e:assert 'TEAM_BUSY' in str(e)
             else:raise AssertionError('premature completion')
             assert call('swarm',action='status')['room_state']=='ACTIVE'
             call('post_message',kind='review',text='Next review after milestone')
@@ -125,7 +125,7 @@ enabled = false
             print("Direct delivery confirmed, no public copy")
             assert {m['name']:m['agent_id'] for m in d['members'] if m['name'] in original}==original
             final=call('post_message',kind='done',text='Team acceptance complete')
-            assert call('finish_swarm',room=room,expected_head_seq=final['seq'])['status']=='COMPLETED'
+            assert not call('team_mode',action='close',room=room,revision=call('team_mode',action='status')['revision'],confirm_close=True,expected_head_seq=final['seq'])['enabled']
             assert call('open_board',room=room,project=str(project))['archived']
             print('PASS original threads, all_idle handoff, explicit finish, read-only history')
         finally:

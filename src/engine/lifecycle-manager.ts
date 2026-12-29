@@ -1,5 +1,5 @@
 // Codex Swarm ZH · modified by 67-man. See NOTICE and LICENSE.
-import {effortValue} from "../shared/effort.js";
+import {effortValue,panelModels} from "../shared/effort.js";
 import { AUTH_NOTICE, authBlocked, authException, authError } from "../shared/worker-auth.js";
 import { EventEmitter } from "node:events";
 import path from "node:path";
@@ -128,6 +128,13 @@ export class LifecycleManager implements ILifecycleManager {
     }).catch(()=>{});
   }
   private readonly directClient: LifecycleManagerDeps["appServer"];
+  public async memberModels() {
+    // Only list model capabilities. No quota, credentials, or inference.
+    return panelModels(this.directClient);
+  }
+  public async editWorkerProfile(id:string,instance:string,commit:()=>void){
+    return this.wakeups.withMemberRpcLock(id,instance,async()=>{commit()});
+  }
   private readonly authAttempts = new Set<string>();
   public async resumeAuthenticatedMember(swarmId:string,instanceId:string,threadId:string,briefSeq:number){
     if(this.authAttempts.has(swarmId))throw Error("Another explicit recovery is in progress");
@@ -198,7 +205,7 @@ export class LifecycleManager implements ILifecycleManager {
     return this.teams.change(room,input);
   }
 
-  private nextStep(room: string): string {
+  public nextStep(room: string): string {
     if (this.store.getSwarm(room)?.status !== "ACTIVE") return "历史房间只读。";
     const team=this.store.teamState(room);
     if(team?.paused)return "团队已暂停，保留原成员。用户要求继续时检查 team_mode 状态再接续。";
@@ -209,7 +216,10 @@ export class LifecycleManager implements ILifecycleManager {
     const names = (list: MemberRecord[]) => list.map(m => m.logicalName).join("、");
     const hints: string[] = [];
     if (blocked.length) hints.push(names(blocked) + " 有错误。保留原线程并检查原因，不要盲目重试。");
-    if (busy.length) hints.push(names(busy) + " 仍在工作或已排队。处理可并行的步骤，再用 swarm_wait 接收结果。");
+    const free=workers.filter(m=>!m.lastErrorCode&&!busy.includes(m)&&
+      !team?.jobs.some(j=>j.owner===m.instanceId&&j.state!=="cancelled"&&j.state!=="done"));
+    if(team&&free.length)hints.push(names(free)+" 可接手后续工作。立即核对该成员最新回帖、剩余目标与验证缺口，有可做项就用 team_mode 的 assign 交回原成员，无须等其他人或用户催促。");
+    if (busy.length) hints.push(names(busy) + " 仍在工作或已排队。处理可并行的步骤，再用 swarm_wait 接收结果，不要提前结束本轮。");
     else hints.push(team?"检查团队任务及回帖。有后续工作用 team_mode 的 assign 让原成员接手，按组或个人分配。已验收则留队待命。":
       "检查回帖、产物和总目标。还有缺口就用 post_message 点名原成员修正、复验，无须等用户催促。已验收则待命，不空转。");
     return hints.join("");
@@ -270,6 +280,7 @@ export class LifecycleManager implements ILifecycleManager {
     });
     this.roster = new RosterManager({
       onRosterChanged: (id,briefs)=>this.teams.syncRoster(id,briefs),
+      onFirstAssignments: (id,batch)=>this.teams.startAssignments(id,batch),
       store: this.store,
       appServer: deps.appServer,
       workspaces: deps.workspaces,
@@ -441,7 +452,11 @@ export class LifecycleManager implements ILifecycleManager {
         if(input.plan?.tasks) this.teams.updateDuties(result.swarm_id,input.plan.tasks);
         break;
       case "channel": result = await this.roster.handleChannel(caller, input); break;
-      case "add": result = await this.roster.handleAdd(caller, input); break;
+      case "add": {
+        const added=await this.roster.handleAdd(caller,input);
+        if(caller.role==="coordinator")added.next_step=this.nextStep(added.swarm_id);
+        result=added;break;
+      }
       case "model": result = await this.roster.handleModel(caller, input); break;
       case "kill": result = await this.roster.handleKill(caller, input); break;
       case "merge": result = await this.roster.handleMerge(caller, input); break;
@@ -539,9 +554,11 @@ export class LifecycleManager implements ILifecycleManager {
 
   public async handleReadBoard(caller: CallerContext, input: ReadBoardInput): Promise<ReadBoardOutput> {
     const resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: false });
-    return readBoard(this.store, this.router, caller, input, resolved, (swarm) =>
+    const output=await readBoard(this.store, this.router, caller, input, resolved, (swarm) =>
       this.roster.buildSwarmStatusOutput(swarm, true)
     );
+    if(caller.role==="coordinator"&&resolved.swarm)output.next_step=this.nextStep(resolved.swarm.swarmId);
+    return output;
   }
 
   public async handleSwarmWait(
@@ -552,7 +569,7 @@ export class LifecycleManager implements ILifecycleManager {
   ): Promise<SwarmWaitOutput> {
     const resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: false });
     const output = await this.wakeups.wait(caller, input, resolved, onProgress, signal);
-    if (caller.role === "coordinator" && output.status === "woken" && resolved.swarm) {
+    if (caller.role === "coordinator" && output.status !== "parked" && resolved.swarm) {
       output.next_step = this.nextStep(resolved.swarm.swarmId);
     }
     return output;

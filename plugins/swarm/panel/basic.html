@@ -58,7 +58,13 @@ window.addEventListener('message',e=>{
  }
 });
 function fail(err){$('live').className='bad';$('live').textContent='未同步';$('error').textContent=err.message}
-function teamView(d){window.SwarmTeam.render(d,canSend?async text=>{
+function teamView(d){
+ if(!d.empty)window.SwarmProfile?.bind({...d,posts},{
+  call:async(name,args)=>data(await rpc("tools/call",{name,arguments:args})),refresh:()=>poll(),
+  notice:text=>{$('error').dataset.type='send';$('error').textContent=text},
+  message:m=>{change(0);$('dest').value=m.name;$('msg').focus()}
+ });
+ window.SwarmTeam.render(d,canSend?async text=>{
  const ack=await rpc('ui/message',{role:'user',content:[{type:'text',text}]});if(ack?.isError)throw Error('未发送');
 }:null)}
 async function poll(){
@@ -66,7 +72,9 @@ async function poll(){
  try{
  let d=data(await rpc('tools/call',{name:'view_state',arguments:{room,after:last,mode:full?"fullscreen":"inline"}}));
  if(d.room!==room)return;archived=!!d.archived;$('send').hidden=archived;if(d.title)$('title').textContent=d.title;
- let stamp=JSON.stringify(d.members);if(stamp!==rev||d.posts.length){members=d.members;rev=stamp;posts.push(...d.posts);last=posts.at(-1)?.seq||0;draw()}
+ let stamp=JSON.stringify(d.members);if(stamp!==rev||d.posts.length){
+ if(stamp!==rev&&posts.length)posts=window.SwarmIdentity.project({members:d.members,posts}).posts;
+ members=d.members;rev=stamp;posts.push(...d.posts);last=posts.at(-1)?.seq||0;draw()}
  teamView(d);
  $('live').className='';$('live').textContent=archived?'历史记录':last<d.total?'同步中':'● 实时';if($('error').dataset.type!=='send')$('error').textContent='';
  if(last<d.total)setTimeout(poll,10)
@@ -97,7 +105,7 @@ function draw(){
  area.innerHTML=['coordinator','active','blocked','standby','retired'].map((s,i)=>{
  let group=members.filter(m=>(i?m.name!=='coordinator'&&m.status===s:m.name==='coordinator')&&[m.name,m.display_name,m.role,m.task,m.model].join(' ').toLowerCase().includes(q));if(!group.length)return '';
  let title=['协调者','执行中','受阻','待命','已移除'][i]+' · '+group.length;
- let body=group.map(m=>{let p=posts.findLast(x=>x.sender===m.name);return '<article>'+avatar(m.name)+'<div class="grow">'+link(m.name)+' <small class="'+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'">'+esc(m.role)+' · '+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'</small><p>'+esc(m.task)+'</p><div class="dim">'+esc(window.SwarmEffort.model(m))+(p?'　#'+p.seq:'')+'</div>'+(p?'<small>'+esc(p.body.slice(0,100))+'</small>':'')+'</div></article>'}).join('');
+ let body=group.map(m=>{let p=posts.findLast(x=>x.sender===m.name);return '<article>'+avatar(m.name)+'<div class="grow">'+link(m.name)+' <small class="'+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'">'+esc(m.role)+' · '+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'</small><p>'+esc(window.SwarmProfile?.activity(m,{archived,title:$('title').textContent})||m.task)+'</p><div class="dim">'+esc(window.SwarmEffort.model(m))+(p?'　#'+p.seq:'')+'</div>'+'</div></article>'}).join('');
  return i===4?'<details '+(open?'open':'')+'><summary>'+title+'</summary>'+body+'</details>':'<h4>'+title+'</h4>'+body
  }).join('')||'<div class="empty">没有匹配的成员</div>';area.scrollTop=top;$('caption').textContent='点击成员可查看相关消息';
  }else graph()
@@ -114,7 +122,7 @@ function graph(){
  area.innerHTML=svg+'</svg>';let p=posts[k-1];$('caption').textContent=p?'#'+p.seq+' '+p.sender+' → '+p.to.join(', ')+'　'+p.body.slice(0,70):'箭头方向表示收件人，粗细表示发帖次数';
 }
 function stop(){clearInterval(timer);timer=null;$('play').textContent='播放'}
-function change(i){stop();tab=i;tabs.forEach((b,j)=>b.classList.toggle('on',i===j));$('search').value='';draw()}
+function change(i){stop();tab=i;window.SwarmComb?.tab(i===2);tabs.forEach((b,j)=>b.classList.toggle('on',i===j));$('search').value='';draw()}
 tabs.forEach((b,i)=>b.onclick=()=>change(i));
 area.onclick=e=>{let n=e.target.closest('[data-person]')?.dataset.person;if(n){$('member').value=n;$('dir').selectedIndex=0;if(members.find(m=>m.name===n)?.status!=='retired')$('dest').value=n;change(0)}};
 for(let id of ['member','dir','search'])$(id).oninput=draw;

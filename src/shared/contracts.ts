@@ -123,7 +123,17 @@ export interface ChannelEventRecord {
   createdAtMs: number;
 }
 
+export interface MemberProfile {
+  version:number;
+  name?:string;
+  aliases?:string[];
+  position?:string;
+  work?:string;
+  workTurn?:string|null;
+  pending?:{model:string;effort:EffortLevel;turn:string|null};
+}
 export interface MemberRecord {
+  profile?:MemberProfile;
   swarmId: string;
   instanceId: string;
   logicalName: string;
@@ -221,6 +231,8 @@ export interface MonitorAlertRecord {
 }
 
 export interface SwarmAddMemberSpec {
+  summary?:string;
+  next_steps?:Array<{summary:string;text:string}>;
   name?: string;
   verifier?: boolean;
   brief: string;
@@ -279,6 +291,7 @@ export type ChannelView = SwarmChannelStatusView;
 export interface SwarmMemberStatusView {
   instance_id: string;
   name: string;
+  display_name?: string;
   generation: number;
   role: MemberRole;
   parent: string | null;
@@ -354,6 +367,7 @@ export interface SwarmAddedMemberView {
 }
 
 export interface SwarmAddOutput {
+  next_step?:string;
   status: "added";
   swarm_id: string;
   board_url: string;
@@ -467,6 +481,7 @@ export interface ReadBoardInput {
 }
 
 export interface ReadBoardMessagesOutput {
+  next_step?:string;
   pinned: PinnedBoardMessage[];
   swarm_id: string;
   head_seq: number;
@@ -512,6 +527,7 @@ export interface SwarmWaitParkedOutput {
 }
 
 export interface SwarmWaitLeaseRenewOutput {
+  next_step?:string;
   status: "lease_renew_needed";
   head_seq: number;
   working_members: string[];

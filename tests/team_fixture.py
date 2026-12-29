@@ -12,6 +12,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         inputs=payload["input"]
         text=json.dumps(inputs,ensure_ascii=False)
         who=re.findall(r'(?:initial assignment #\d+ for|wakeup for) @(\w+)',text)[-1]
+        # User-facing handles may change, but the original worker has the same thread and key.
+        text=text.replace("@小雨","@ben")
         task=re.findall(r'#(\d+) \[main\] \(contract\) coordinator: @'+who+r' \[团队任务 T(\d+)',text)
         # Codex can append a developer update after a tool result. Only a
         # new user turn is a new assignment. Never repeat the same tool call.
@@ -25,8 +27,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
         uid=uuid.uuid4().hex[:12]
         ev("response.created",response={"id":uid})
         if not acted:
-            seq,job=task[-1] if task else ('0','0')
+            initial=re.findall(r'initial assignment #(\d+) for @'+who,text)
+            seq,job=task[-1] if task else (initial[-1] if initial else '0','0')
             self.server.calls.append((who,int(job)))
+            self.server.sent.append((who,payload.get('model'),(payload.get('reasoning') or {}).get('effort')))
             item=dict(type="function_call",id="fc"+uid,call_id="call"+uid,name="post_message",
                       arguments=json.dumps(dict(kind="done",text=f"@coordinator [done] #{seq} evidence T{job}")))
         else:
@@ -76,6 +80,7 @@ def test(exe,bundle):
         project.mkdir()
         api=http.server.ThreadingHTTPServer(('127.0.0.1',0),Provider)
         api.calls=[]
+        api.sent=[]
         threading.Thread(target=api.serve_forever,daemon=True).start()
         (home/'config.toml').write_text(f"""model_provider = 'fixture'
 model = 'gpt-6.3-astra'
@@ -113,11 +118,12 @@ enabled = false
             with session() as call:
                 board=call("open_board",project=str(project),title="持续团队测试",model="gpt-6.3-astra",coordinator_effort="persistent")
                 room=board['room']
-                assert board['team']['enabled']
+                assert board['team']['enabled'] and board['profile_editor'] and board['team']['team_name'].isascii()
+                original_name=board['team']['team_name']
                 # Test-only simulated host, the database and model are disposable.
                 call('view_state',room=room,mode="fullscreen")
                 call('swarm',action='title',plan={'goal':{'title':'交付'},'tasks':{'alice':'界面','ben':'逻辑','charlie':'复核'}})
-                call('swarm',action='add',members=[dict(brief='Initial check',verifier=i==2,sandbox='read-only') for i in range(3)])
+                call('swarm',action='add',members=[dict(brief='Initial check',next_steps=[],verifier=i==2,sandbox='read-only') for i in range(3)])
                 first=settle(call,0)
                 ids=roster(first)
                 assert [m[0] for m in ids]==["Alice","Ben","Charlie","coordinator"],ids
@@ -135,7 +141,24 @@ enabled = false
                 assert len([p for p in board if p['kind']=='contract'])==4
                 assert len([p for p in board if p['kind']=='done'])==7
                 assert len({p['body'] for p in board if p['kind']=='done' and 'T0' not in p['body']})==4
+                assert len(done['handoffs'])==3 and all(h['state']=='done' for h in done['handoffs'])
                 print("PASS two parallel authors, automatic verifier and follow-up by original author",api.calls)
+                assert call('edit_team',room=room,revision=done['revision'],team_name='雨燕计划',group_label='交付模块')['saved']
+                panel=call('view_state',room=room,mode="inline")
+                ben=next(m for m in panel['members'] if m['name']=='ben')
+                choices=call("member_models",room=room,instance_id=ben["instance_id"])["models"]
+                high=[m["model"] for m in choices if "high" in m["efforts"] and m["model"].startswith("gpt-")]
+                assert high
+                chosen=next((s for s in high if s!=ben["model"]),high[0])
+                edit=call("edit_member",room=room,instance_id=ben["instance_id"],profile_version=ben["profile_version"],
+                          revision=panel["team"]["revision"],original_model=ben["model"],original_effort=ben["effort"],
+                          name="小雨",position="接口工程师",groups=["开发","联调"],model=chosen,effort="high")
+                assert edit["saved"] and edit["next_turn"]
+                renamed=inspect_team(call)
+                prior=ids
+                ids=roster(renamed)
+                assert sorted(t[1:] for t in prior)==sorted(t[1:] for t in ids)
+                assert len(api.calls)==7
             with session(str(uuid.uuid4())) as other:
                 assert other('team_board')['empty']
                 assert not inspect_team(other)['enabled']
@@ -146,10 +169,14 @@ enabled = false
                 assert roster(inspect_team(call))==ids
                 assert call('team_board')['room']==room
                 assert len(api.calls)==7
-                change(call,'assign',tasks=[dict(member="Ben",text="第二轮继续检查")])
+                restored=inspect_team(call)
+                assert restored["team_name"]=="雨燕计划" and restored["group_label"]=="交付模块"
+                assert any(m["display_name"]=="小雨" and m["position"]=="接口工程师" for m in restored["roster"])
+                change(call,'assign',tasks=[dict(member="小雨",summary="复核接口",text="第二轮继续检查")])
                 done=settle(call,5)
                 assert ids==roster(done) and api.calls[-1]==('ben',5)
-                print("PASS after a full MCP and app-server restart, original thread can still post")
+                assert api.sent[-1]==("ben",chosen,"high"),api.sent[-1]
+                print("PASS renamed worker, task groups, original thread, requested model and effort after restart",api.sent[-1])
                 change(call,'close',confirm_close=True,expected_head_seq=done['head_seq'])
                 assert not inspect_team(call)['enabled']
                 assert call("team_board")["archived"]
@@ -157,6 +184,25 @@ enabled = false
                 assert not inspect_team(call)['enabled']
                 assert call("team_board")["archived"] and len(api.calls)==8
                 print("PASS team close, archived history and no automatic re-creation")
+            # No second coordinator command or user message between the first
+            # delivery and follow-ups. The same local app-server worker must run.
+            for explicit in (False,True):
+                with session(str(uuid.uuid4())) as call:
+                    start=len(api.calls)
+                    room=call("open_board",project=str(project),title="持续交付",model="gpt-6.3-astra")["room"]
+                    call("view_state",room=room,mode="inline")
+                    worker={"brief":"核对文件清单与报表", "summary":"核对清单","sandbox":"read-only"}
+                    if explicit:worker["next_steps"]=[dict(summary="审核报表",text="复核报表依据"),dict(summary="确认遗漏",text="检查汇总遗漏")]
+                    added=call('swarm',action='add',members=[worker])
+                    expected=3 if explicit else 2
+                    finished=settle(call,expected)
+                    assert finished["roster"][1]["thread_id"]==added["added"][0]["thread_id"]
+                    assert len(api.calls)==start+expected,api.calls
+                    assert finished["roster"][1]["state"]=="standby"
+                    assert "可接手" in finished["next_step"]
+                    assert "可接手" in call("read_board",since=0)["next_step"]
+                    print("PASS one add, no second assignment call, original thread delivered",expected,"stages")
+                    change(call,'close',confirm_close=True,expected_head_seq=finished['head_seq'])
         finally:
             api.shutdown()
             api.server_close()

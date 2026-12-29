@@ -26,7 +26,7 @@ async function call(method,params={}){
     const v=JSON.parse(value);if(v.id===id){if(v.error)throw Error(v.error.message);return v.result}
   }
 }
-const tool=(name,arg={})=>call("tools/call",{name,arguments:arg});
+const tool=(name,arg={})=>call("tools/call",{name,arguments:arg,_meta:{threadId:"fixture-stdio-host"}});
 try{
   const intro=await call("initialize",{protocolVersion:"2025-11-25",clientInfo:{name:"test",version:"1"},capabilities:{}});
   assert(intro.capabilities.resources);
@@ -47,11 +47,12 @@ try{
   assert.equal((await tool("panel_status")).structuredContent.active,true);
   const next=await tool("post_message",{kind:"review",text:"下一轮复核"});
   assert(!next.isError);
-  await assert.rejects(tool("finish_swarm",{room,expected_head_seq:milestone.seq}),/序号/);
+  const close=async seq=>tool("team_mode",{action:"close",room,expected_head_seq:seq,confirm_close:true,revision:(await tool("team_mode",{action:"status"})).structuredContent.revision});
+  await assert.rejects(close(milestone.seq),/expected_head_seq/);
   await assert.rejects(tool("finish_swarm",{room:"00000000-0000-0000-0000-000000000000",expected_head_seq:milestone.seq}),/活动/);
   const accepted=JSON.parse((await tool("post_message",{kind:"done",text:"全部验收"})).content[0].text);
-  const final=(await tool("finish_swarm",{room,expected_head_seq:accepted.seq})).structuredContent;
-  assert.equal(final.status,"COMPLETED");
+  const final=(await close(accepted.seq)).structuredContent;
+  assert.equal(final.enabled,false);
   const historical=(await tool("open_board",{room,project})).structuredContent;
   assert(historical.archived);
   assert.equal(historical.posts.at(-1).body,"全部验收");
