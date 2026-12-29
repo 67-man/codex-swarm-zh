@@ -204,7 +204,7 @@ export function readBoard(store: SwarmStore, router: IMentionRouter, caller: Cal
   return makeOutput(note);
 }
 
-function pinnedMessages(messages: readonly BoardMessageRecord[]): PinnedBoardMessage[] {
+export function pinnedMessages(messages: readonly BoardMessageRecord[]): PinnedBoardMessage[] {
   const open = new Map<number, PinnedBoardMessage>();
   for (const message of messages) {
     if (message.kind === "done") {

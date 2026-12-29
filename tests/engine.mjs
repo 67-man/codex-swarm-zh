@@ -226,3 +226,146 @@ test("legacy waiting fields are surfaced as a stopped worker without rewriting h
  const view=r.members.find(m=>m.name==="member1");
  assert.equal(view.state,"stopped");assert.equal(view.last_error_message,AUTH_NOTICE);assert.equal(get().runState,"waiting");
 });
+
+const worker = m => ({role:"worker",swarmId:sid,instanceId:m.instanceId,logicalName:m.logicalName,
+  generation:m.generation,parentInstanceId:"coordinator#1"});
+async function waitFor(test, timeout=1500) {
+ const end=Date.now()+timeout;
+ while(!test() && Date.now()<end) await wait(5);
+ assert(test(), "Expected the same worker to wake");
+}
+async function boundedWait(runner,since,options={}) {
+ const guard=new AbortController();
+ const timer=setTimeout(()=>guard.abort(),1200);
+ try {
+   const out=await runner.handleSwarmWait(caller,{since,wait_until:"all_idle",...options},undefined,guard.signal);
+   assert(!guard.signal.aborted,"wait did not converge");
+   return out;
+ } finally { clearTimeout(timer); }
+}
+
+test("a coordinator milestone never stops another lane, even for inferred [done]",async t=>{
+ const {runner,store,finish,get,calls}=suite(t,2);
+ await runner.handlePostMessage(worker(get(1)),{kind:"done",text:"@coordinator A complete"});
+ await finish(1,"completed");
+ const milestone=await runner.handlePostMessage(caller,{kind:"done",text:"A 线交付，B 线继续"});
+ assert.match(milestone.next_step,/member2/);
+ const inferred=await runner.handlePostMessage(caller,{text:"[done] first milestone"});
+ assert.equal(inferred.kind,"done");
+ assert.equal(store.getSwarm(sid).status,"ACTIVE");
+ assert.equal(get(2).activeTurnId,"first-2");
+ assert.equal(get(1).runState,"waiting");
+ await assert.rejects(runner.finishSwarm(sid,inferred.seq),/工作中/);
+ assert.equal(calls.length,0);
+ const review=await runner.handlePostMessage(caller,{kind:"review",text:"@member1 recheck A"});
+ assert.deepEqual(review.woken_targets,["member1"]);
+ await waitFor(()=>get(1).activeTurnId);
+ assert.equal(get(1).threadId,"fixture-1");assert.equal(get(2).threadId,"fixture-2");
+ assert.deepEqual(calls,[{method:"turn/start",thread:"fixture-1"}]);
+});
+
+test("all_idle waits through a queued handoff, then returns even if the reply was already read",async t=>{
+ const {runner,finish,get,calls}=suite(t);
+ await finish(1,"completed");
+ const dispatch=await runner.handlePostMessage(caller,{kind:"review",text:"@member1 verify the integrated result"});
+ const early=await runner.handlePostMessage(caller,{kind:"done",text:"coordinator checkpoint"});
+ assert.match(early.next_step,/member1/);
+ await assert.rejects(runner.finishSwarm(sid,early.seq));
+ let returned=false;
+ const pending=boundedWait(runner,dispatch.seq).then(out=>{returned=true;return out});
+ await waitFor(()=>get().activeTurnId);
+ assert(!returned);
+ const result=await runner.handlePostMessage(worker(get()),{kind:"done",text:"verified clean"});
+ await finish(1,"completed",null,"",get().activeTurnId);
+ const out=await pending;
+ assert.deepEqual(out.waiting_members,["member1"]);
+ assert.equal(out.messages.at(-1).seq,result.seq);
+ const again=await boundedWait(runner,result.seq);
+ assert.deepEqual(again.messages,[]);
+ assert.match(again.next_step,/原成员/);
+ assert.equal(calls.length,1);
+});
+
+test("the coordinator receives an unaddressed handoff while another worker is still working",async t=>{
+ const {runner,get}=suite(t,2);
+ for(const [kind,mentions_only] of [["done",true],["review",true],["discovery",false]]){
+   const since=(await runner.handleSwarmTool(caller,{action:"status"})).head_seq;
+   const p=boundedWait(runner,since,{wait_until:"mention",mentions_only});
+   await wait(5);
+   const r=await runner.handlePostMessage(worker(get()),{kind,text:"result without explicit mention"});
+   const got=await p;
+   assert.equal(got.messages.at(-1).seq,r.seq);
+   assert(got.working_members.includes("member2"));
+ }
+});
+
+test("unresolved blockers, missing evidence, stale sequence or failed login prevent final closure",async t=>{
+ const {runner,store,finish,calls}=suite(t);
+ await finish(1,"completed");
+ const first=await runner.handlePostMessage(caller,{kind:"done",text:"local checkpoint"});
+ await assert.rejects(runner.finishSwarm(sid,first.seq),/未交付/);
+ const b=await runner.handlePostMessage(caller,{kind:"blocker",text:"need upstream input"});
+ await assert.rejects(runner.finishSwarm(sid,first.seq),/序号/);
+ await assert.rejects(runner.finishSwarm(sid,b.seq),/最终验收/);
+ const last=await runner.handlePostMessage(caller,{kind:"done",text:"another checkpoint"});
+ await assert.rejects(runner.finishSwarm(sid,last.seq),/blocker/);
+ store.updateMemberRuntime(sid,"member1#1",{lastErrorCode:"unauthorized",runState:"stopped"});
+ await assert.rejects(runner.finishSwarm(sid,last.seq),/错误/);
+ assert.equal(store.getSwarm(sid).status,"ACTIVE");assert.equal(calls.length,0);
+});
+
+test("a completed milestone is quiet, reusable, and only explicitly closed after final acceptance",async t=>{
+ const {store,runner,get,finish,mon,calls,history}=suite(t);
+ const block=await runner.handlePostMessage(worker(get()),{kind:"blocker",text:"@coordinator input needed"});
+ await runner.handlePostMessage(worker(get()),{kind:"done",text:"@coordinator resolved #"+block.seq});
+ await finish(1,"completed");
+ const stage=await runner.handlePostMessage(caller,{kind:"done",text:"first checkpoint"});
+ await mon.runScanOnce(Date.now()+600000);
+ assert.equal(history().at(-1).seq,stage.seq);
+ assert.equal(store.getSwarm(sid).status,"ACTIVE");
+ await runner.handlePostMessage(caller,{kind:"review",text:"@member1 verify integration"});
+ await waitFor(()=>get().activeTurnId);
+ await runner.handlePostMessage(worker(get()),{kind:"done",text:"@coordinator verified"});
+ await finish(1,"completed",null,"",get().activeTurnId);
+ const last=await runner.handlePostMessage(caller,{kind:"done",text:"accepted"});
+ await runner.finishSwarm(sid,last.seq);
+ assert.equal(store.getSwarm(sid).status,"COMPLETED");
+ assert.equal(get().runState,"stopped"); assert.equal(get().threadId,"fixture-1");
+ assert.deepEqual(calls.map(c=>c.method),["turn/start","thread/unsubscribe"]);
+ await runner.turnDriver.handleNotification({method:"turn/started",params:{threadId:"fixture-1",turn:{id:"late"}}});
+ assert.equal(get().runState,"stopped");
+ await assert.rejects(runner.handlePostMessage(caller,{kind:"contract",text:"stale write"}));
+ await assert.rejects(runner.handlePostMessage(worker(get()),{kind:"done",text:"late reply"}));
+ assert.equal(history().at(-1).seq,last.seq);
+});
+
+test("long-idle workers resume their original thread, without creating a replacement",async t=>{
+ const {runner,store,get,finish,calls}=suite(t);
+ await runner.handlePostMessage(worker(get()),{kind:"done",text:"@coordinator component done"});
+ await finish(1,"completed");
+ store.updateMemberRuntime(sid,get().instanceId,{idleSinceMs:Date.now()-3600000});
+ await runner.turnDriver.evictIdleWorkers();
+ assert.equal(get().runState,"stopped");
+ assert.equal(get().threadId,"fixture-1");
+ await runner.handlePostMessage(caller,{kind:"review",text:"@member1 recheck the integrated build"});
+ await waitFor(()=>get().activeTurnId);
+ assert.equal(get().threadId,"fixture-1");
+ assert.equal(get().instanceId,"member1#1");
+ assert.deepEqual(calls.filter(c=>c.method.startsWith("thread/")||c.method==="turn/start"),[
+   {method:"thread/unsubscribe",thread:"fixture-1"},
+   {method:"thread/resume",thread:"fixture-1"},
+   {method:"thread/settings/update",thread:"fixture-1"},
+   {method:"turn/start",thread:"fixture-1"}]);
+});
+
+test("a silent review turn cannot reuse a stale delivery as evidence for final acceptance",async t=>{
+ const {runner,store,get,finish}=suite(t);
+ await runner.handlePostMessage(worker(get()),{kind:"done",text:"@coordinator first attempt"});
+ await finish(1,"completed");
+ await runner.handlePostMessage(caller,{kind:"review",text:"@member1 check the new version"});
+ await waitFor(()=>get().activeTurnId);
+ await finish(1,"completed",null,"",get().activeTurnId);
+ const r=await runner.handlePostMessage(caller,{kind:"done",text:"A complete"});
+ await assert.rejects(runner.finishSwarm(sid,r.seq),/未交付/);
+ assert.equal(store.getSwarm(sid).status,"ACTIVE");
+});

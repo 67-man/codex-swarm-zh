@@ -165,7 +165,7 @@ function formatWakeupPrompt(
   }
 
   lines.push(
-    `Act on messages requesting work from you and post your result naming only the next acting peer (or @${parentName} [done] ...). If this wakeup is purely informational (e.g., a peer [done] confirming your completed work) and needs no action, end your turn silently without posting a courtesy reply.`
+    `Resume your original responsibility from the latest evidence. Act on new requests, check the result and hand off to the next acting peer (or @${parentName} [done] ...). Continue any remaining authorized steps now. Do not restart completed work. If a message is purely informational and no work remains, park silently without a courtesy reply.`
   );
   return lines.join("\n\n");
 }
@@ -266,7 +266,8 @@ export class WakeupScheduler {
 
     return this.withMemberRpcLock(swarm.swarmId, member.instanceId, async () => {
       const fresh=this.store.getMemberByInstanceId(swarm.swarmId,member.instanceId);
-      if(!fresh || fresh.phase!=="RUNNING" || fresh.threadId!==member.threadId || this.shuttingDown) return {alreadyBusy:true};
+      if(!fresh || fresh.phase!=="RUNNING" || fresh.threadId!==member.threadId || this.shuttingDown ||
+         this.store.getSwarm(swarm.swarmId)?.status!=="ACTIVE") return {alreadyBusy:true};
       if(authBlocked(fresh) && !params.recoverAuth)throw authError();
       if(params.recoverAuth) {
         if(!authBlocked(fresh)||fresh.activeTurnId||fresh.runState==="working")return {alreadyBusy:true};
@@ -425,7 +426,14 @@ export class WakeupScheduler {
   public countWorkingWorkers(swarmId: string): number {
     return this.store
       .listMembers(swarmId, { includeKilled: false })
-      .filter((m) => m.role === "worker" && m.runState === "working").length;
+      .filter((m) => m.role === "worker" &&
+        (m.runState === "working" || m.activeTurnId !== null || this.hasPendingWork(swarmId, m.instanceId))).length;
+  }
+
+  public hasPendingWork(swarmId: string, instanceId: string): boolean {
+    const key = swarmId + ":" + instanceId;
+    return this.wakeupTimers.has(key) || this.inFlightWakeups.has(key) ||
+      this.rescheduleAfterFlight.has(key) || this.memberRpcLocks.has(key);
   }
 
   private getWorkerRunStates(swarmId: string): {
@@ -514,18 +522,22 @@ export class WakeupScheduler {
           mentionsOnly
         });
 
-      let sawWorking = this.countWorkingWorkers(swarmId) > 0;
       const shouldResolveCoordinatorWait = (
         matches: readonly BoardMessageRecord[],
         workingCount: number
       ): boolean => {
         if (waitUntil !== "all_idle") return matches.length > 0;
         if (hasUrgentCoordinatorMessage(matches)) return true;
-        return workingCount === 0 && (matches.length > 0 || sawWorking);
+        // A worker can park just before the call. A scheduled handoff, on the
+        // other hand, must count even before turn/started arrives.
+        return workingCount === 0;
       };
 
       const buildCoordinatorWokenOutput = (matches: readonly BoardMessageRecord[]): SwarmWaitOutput => {
         const states = this.getWorkerRunStates(swarmId);
+        const pending = this.store.listMembers(swarmId, { includeKilled: false })
+          .filter(m => m.role === "worker" && m.runState !== "working" && this.hasPendingWork(swarmId, m.instanceId))
+          .map(m => m.logicalName);
         const currentCoord = this.store.getMemberByInstanceId(swarmId, COORDINATOR_INSTANCE_ID);
         if (matches.length > 0) {
           const maxSeq = matches[matches.length - 1].seq;
@@ -561,8 +573,9 @@ export class WakeupScheduler {
           head_seq: headSeq,
           messages: matches.map((m) => toBoardMessageView(m, false)),
           working_members: states.workingMembers,
-          waiting_members: states.waitingMembers,
-          stopped_members: states.stoppedMembers,
+          waiting_members: states.waitingMembers.filter(n => !pending.includes(n)),
+          stopped_members: states.stoppedMembers.filter(n => !pending.includes(n)),
+          ...(pending.length ? { pending_members: pending } : {}),
           ...(otherUnreadSeqs.length > 0 ? { other_unread_seqs: otherUnreadSeqs } : {})
         };
       };
@@ -588,7 +601,6 @@ export class WakeupScheduler {
 
         const onWakeSignal = (): void => {
           const workingCount = this.countWorkingWorkers(swarmId);
-          if (workingCount > 0) sawWorking = true;
           const matches = checkCoordinatorWake();
           if (shouldResolveCoordinatorWait(matches, workingCount)) {
             finish(buildCoordinatorWokenOutput(matches));
@@ -637,7 +649,9 @@ export class WakeupScheduler {
             status: "lease_renew_needed",
             head_seq: s?.headSeq ?? input.since,
             working_members: workingNames,
-            note: "Workers are still running; call swarm_wait again with the same since to continue waiting."
+            note: workingNames.length
+              ? "等待期结束。读取增量并处理可推进的事项，仍有工作时从已读序号继续等待。"
+              : "检查状态和增量。成员可能已待命，有未完成的步骤请点名原成员接续，勿空等。"
           });
         }, this.coordinatorLeaseMs);
         leaseTimer.unref();
@@ -657,7 +671,7 @@ export class WakeupScheduler {
   }
 
   public schedule(swarmId: string, instanceId: string, overrideDelayMs?: number): void {
-    if (this.shuttingDown) return;
+    if (this.shuttingDown || this.store.getSwarm(swarmId)?.status !== "ACTIVE") return;
     if (authBlocked(this.store.getMemberByInstanceId(swarmId,instanceId))) return;
     const key = swarmId+":"+instanceId;
     if (this.inFlightWakeups.has(key)) {
@@ -754,7 +768,7 @@ export class WakeupScheduler {
       );
 
       const swarm = this.store.getSwarm(swarmId);
-      if (!swarm) return;
+      if (!swarm || swarm.status !== "ACTIVE") return;
       const parentName =
         (member.parentInstanceId
           ? this.store.getMemberByInstanceId(swarmId, member.parentInstanceId)?.logicalName
@@ -856,6 +870,7 @@ export class WakeupScheduler {
       if (this.rescheduleAfterFlight.delete(key) && !this.shuttingDown && !failed) {
         this.schedule(swarmId, instanceId);
       }
+      if (!this.shuttingDown) this.signal(swarmId);
     }
   }
 }

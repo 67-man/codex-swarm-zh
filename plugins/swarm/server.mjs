@@ -11481,7 +11481,7 @@ function deriveOwnedWritableRoots(workspacePath, ownedPaths) {
 }
 
 // src/native-panel.ts
-var uri = "ui://swarm-zh/v0.1.0-beta.1/board.html";
+var uri = "ui://swarm-zh/v0.1.0-beta.2/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var room = external_exports.string().regex(/^[0-9a-f-]{36}$/);
@@ -11490,6 +11490,10 @@ var state = external_exports.strictObject({ room, after: external_exports.number
 var result = (d, ui = false) => ({ structuredContent: d, content: [{ type: "text", text: JSON.stringify(d) }], ...ui ? { _meta: meta } : {} });
 var schema = (v) => external_exports.toJSONSchema(v, { io: "input" });
 var direct = external_exports.strictObject({ room, name: external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/), text: external_exports.string().trim().min(1).max(8e3) });
+var finish = external_exports.strictObject({
+  room,
+  expected_head_seq: external_exports.number().int().positive().describe("全体验收后协调者最新的无收件人 done 序号。")
+});
 var recovery = external_exports.strictObject({
   room,
   instance_id: external_exports.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/),
@@ -11498,9 +11502,10 @@ var recovery = external_exports.strictObject({
   worker_auth_restored: external_exports.literal(true)
 });
 var tools = [
+  { name: "finish_swarm", description: "仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。", inputSchema: schema(finish), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
   { name: "resume_after_auth", description: "Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.", inputSchema: schema(recovery), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "direct_message", description: "Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.", inputSchema: schema(direct), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
-  { name: "open_board", description: "Open the native Swarm board. New team: absolute project, title and actual Codex model. For history use room and project only.", inputSchema: schema(open), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, _meta: meta },
+  { name: "open_board", description: "开始蜂群协作、委派子任务或复用同一组 worker 的原生内嵌看板。新团队传绝对项目路径、目标标题和实际模型。重开卡片只传 project 和 room。", inputSchema: schema(open), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, _meta: meta },
   { name: "view_state", description: "Embedded board synchronization only.", inputSchema: schema(state), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { ui: { visibility: ["app"] } } },
   { name: "panel_status", description: "Check actual embedded UI handshake and active room before starting workers.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true, openWorldHint: false } }
 ];
@@ -11563,6 +11568,14 @@ var NativePanel = class {
     return { room: id, title: r.title, project: r.cwd, after, total: r.headSeq, members, posts, archived: id !== this.active || r.status !== "ACTIVE" };
   }
   async special(name, raw) {
+    if (name === "finish_swarm") {
+      const d = finish.parse(raw);
+      if (!this.active || d.room !== this.active || this.lastRoom !== this.active)
+        throw Error("只能结束本会话当前活动的房间。");
+      await this.lifecycle.finishSwarm(d.room, d.expected_head_seq);
+      if (this.active === d.room) this.active = "";
+      return result({ room: d.room, status: "COMPLETED", archived: true });
+    }
     if (name === "open_board") {
       const a = open.parse(raw);
       if (!path4.isAbsolute(a.project) || !fs3.statSync(a.project).isDirectory()) throw Error("Absolute project directory required.");
@@ -11577,7 +11590,7 @@ var NativePanel = class {
         this.active = id;
         this.project = project;
       }
-      if (a.room && a.coordinator_effort && id === this.active && project === this.project) {
+      if (a.room && a.coordinator_effort && id === this.active && project === this.project && this.store.getSwarm(id)?.status === "ACTIVE") {
         this.store.updateMemberRuntime(id, "coordinator#1", { effort: a.coordinator_effort });
       }
       this.allowed.set(id, project);
@@ -11606,12 +11619,13 @@ var NativePanel = class {
     }
     if (name === "panel_status") {
       const v = this.viewed.get(this.lastRoom);
-      return result({ room: this.lastRoom, mode: v?.mode ?? "no-handshake", last_sync_ms: v?.time ?? null, ready: !!v && Date.now() - v.time < 3e4 });
+      const active = !!this.active && this.lastRoom === this.active && this.store.getSwarm(this.active)?.status === "ACTIVE";
+      return result({ room: this.lastRoom, active, mode: v?.mode ?? "no-handshake", last_sync_ms: v?.time ?? null, ready: !!v && Date.now() - v.time < 3e4 });
     }
     return null;
   }
   prepare(name, arg) {
-    if (!this.active || this.lastRoom !== this.active) throw Error("Call open_board via native MCP first.");
+    if (!this.active || this.lastRoom !== this.active || this.store.getSwarm(this.active)?.status !== "ACTIVE") throw Error("Call open_board via native MCP first.");
     const a = structuredClone(arg);
     if (name === "swarm" && a.action === "add") {
       if (this.store.listMembers(this.active, { includeKilled: false }).some((m) => m.role === "worker" && authBlocked(m)))
@@ -11669,7 +11683,7 @@ var AuthTokenService = class {
 // src/shared/constants.ts
 import os2 from "node:os";
 import path5 from "node:path";
-var CODEX_SWARM_VERSION = "0.1.0-beta.1";
+var CODEX_SWARM_VERSION = "0.1.0-beta.2";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -11691,7 +11705,7 @@ var INTERRUPT_WAIT_TIMEOUT_MS = 5e3;
 var WORKER_IDLE_EVICT_MS = 18e5;
 var WORKER_IDLE_SCAN_INTERVAL_MS = 6e4;
 var COORDINATOR_WAIT_HEARTBEAT_MS = 3e4;
-var COORDINATOR_WAIT_LEASE_MS = 18e5;
+var COORDINATOR_WAIT_LEASE_MS = 45e3;
 var MONITOR_SCAN_INTERVAL_MS = 15e3;
 var MONITOR_QUIET_THRESHOLD_MS = 2e4;
 var MONITOR_REPEAT_COOLDOWN_MS = 18e4;
@@ -11916,6 +11930,9 @@ var DeterministicMonitor = class {
       (m) => m.instanceId === COORDINATOR_INSTANCE_ID
     );
     const coordLastRead = coordinator?.lastReadSeq ?? 0;
+    const tail = nonSystemMessages.at(-1);
+    const coordinatorNote = tail?.senderInstanceId === COORDINATOR_INSTANCE_ID && !tail.mentions.length;
+    if (coordinatorNote && tail.kind === "blocker") return;
     const latestWorkerPost = /* @__PURE__ */ new Map();
     for (const m of nonSystemMessages) {
       if (m.senderInstanceId !== COORDINATOR_INSTANCE_ID && m.kind !== "brief") {
@@ -12013,7 +12030,7 @@ var DeterministicMonitor = class {
       }
       return;
     }
-    if (suppressedActiveUnanswered || workers.length !== aliveWorkers.length) {
+    if (suppressedActiveUnanswered || workers.length !== aliveWorkers.length || coordinatorNote && tail.kind === "done") {
       return;
     }
     const activity = this.coordinators.get(swarm.swarmId);
@@ -12029,7 +12046,7 @@ var DeterministicMonitor = class {
     if (this.recordAlertIfAllowed(swarm, idleFingerprint, "idle_unfinished", nowMs)) {
       await this.emitSystemPost(
         swarm.swarmId,
-        `@coordinator [stall] All workers are idle at #${lastNonSystemSeq} and awaiting next assignment.`
+        `@coordinator [stall] 成员已待命，最新进度 #${lastNonSystemSeq}。核对总目标和交付，有缺口请点名原成员接续或复验，已完成则保留待命。`
       );
     }
   }
@@ -12319,7 +12336,7 @@ var messageArtifactSchema = external_exports.object({
 var postMessageInputSchema = external_exports.object({
   text: external_exports.string().min(1).max(32768).refine((text) => text.trim().length > 0, "Message text must contain non-whitespace characters.").describe("Message body. Close a blocker with a done post citing its #seq."),
   channel: external_exports.string().min(1).optional().describe("Target channel name (defaults to caller's primary active channel or 'main')."),
-  kind: postableMessageKindEnum.describe("Use contract, decision, discovery, question, review, blocker or done. Use done with a #seq reference to close a blocker."),
+  kind: postableMessageKindEnum.describe("Use contract, decision, discovery, question, review, blocker or done. A done post records one handoff only. Cite #seq to close a resolved blocker."),
   artifacts: external_exports.array(messageArtifactSchema).optional().describe("Optional structured file, commit, diff, screenshot, or log attachments."),
   delivery: deliveryModeEnum.default("queue").describe("Delivery mode for running recipients: 'queue' (default; required for peer worker messages), 'steer' (live mid-turn guidance; coordinator or parent-to-helper only), or 'interrupt' (coordinator or parent-to-helper only).")
 }).strict();
@@ -12351,10 +12368,10 @@ function parseReadBoardInput(raw) {
 function parseSwarmWaitInput(raw) {
   return swarmWaitInputSchema.parse(raw ?? {});
 }
-var WORKER_SWARM_TOOL_DESCRIPTION = "Manage helper workers, channels, and models in the Codex swarm. Actions: status, models, add (spawn helpers when genuinely split into independent subtasks), model (self or helpers), kill (your helpers only; clean up before posting [done]), channel, merge (direct helpers only). 'title' is coordinator-only.";
+var WORKER_SWARM_TOOL_DESCRIPTION = "Only action='status' is available to workers. Use post_message to collaborate with existing peers. Do not spawn helpers.";
 var MCP_TOOL_DEFINITIONS = [
-  defineTool("swarm", "Manage the Codex swarm roster, channels, models, and isolated Git workspaces. Actions: status, models, add, model, kill, title, channel, merge.", swarmSchema),
-  defineTool("post_message", "Post a sequenced message to the shared swarm board. Use @<name>, @<groupPrefix>, @#<channel>, or @all to wake recipients.", postMessageInputSchema),
+  defineTool("swarm", "蜂群插件。委派和并行工作先 open_board。用 status 查现有团队、title 设分工、add 增加成员。原成员待命后用 post_message 点名接续，勿重复创建。也支持 models、model、kill、channel、merge。", swarmSchema),
+  defineTool("post_message", "在蜂群共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "Coordinator async wait for new board messages after the highest seq you have read (supports wait_until='all_idle' convergence with progress heartbeats). When calling via an outer code_mode/exec wrapper, pass a long yield_time_ms (e.g. 60000) to the outer wrapper—NEVER pass yield_time_ms inside swarm_wait arguments (strict schema rejects unknown keys)—and never micro-poll with 1000ms. Workers park automatically when their turn ends and do not need swarm_wait.", swarmWaitInputSchema)
 ];
@@ -13007,6 +13024,26 @@ var SwarmStore = class {
     this.requireSwarm(swarmId);
     this.db.prepare("UPDATE swarms SET status=?, updated_at_ms=? WHERE swarm_id=?").run(status, now, swarmId);
   }
+  // Validate against the same SQLite snapshot that we close. No RPCs or
+  // asynchronous work may run between the final checks and the state change.
+  completeIdleRoom(swarmId, expectedHead, check2) {
+    return this.tx(() => {
+      const room2 = this.requireSwarm(swarmId);
+      if (room2.status !== "ACTIVE" || room2.headSeq !== expectedHead) {
+        throw new Error("房间状态或最新序号已变化。重新读取消息和状态后再判断。");
+      }
+      const members = this.listMembers(swarmId, { includeKilled: false });
+      if (members.some((m) => m.activeTurnId || m.role === "worker" && (m.runState === "working" || m.lastErrorCode))) {
+        throw new Error("仍有成员工作中或遇到错误。保留原房间，不会中断成员。");
+      }
+      check2(members);
+      const now = Date.now();
+      this.setSwarmStatus(swarmId, "COMPLETED", now);
+      this.db.prepare("UPDATE members SET run_state='stopped',idle_since_ms=NULL,updated_at_ms=? WHERE swarm_id=? AND phase='RUNNING'").run(now, swarmId);
+      this.clearMonitorAlertsForSwarm(swarmId, now);
+      return members;
+    });
+  }
   setWorkerTemplateThread(swarmId, threadId, force = false) {
     return this.tx(() => {
       if (force) {
@@ -13363,6 +13400,7 @@ var SwarmStore = class {
   insertMessageRow(params) {
     const channel = params.channelName ?? MAIN_CHANNEL_NAME;
     const swarm = this.requireSwarm(params.swarmId);
+    if (swarm.status !== "ACTIVE") throw new SwarmError("MEMBER_NOT_FOUND", "房间已结束，历史消息只读。");
     this.requireChannel(params.swarmId, channel, params.kind === "control");
     const seq = swarm.headSeq + 1;
     const now = params.nowMs ?? Date.now();
@@ -13555,15 +13593,15 @@ var SwarmStore = class {
       SELECT 1 FROM message_mentions AS mm
       WHERE mm.swarm_id=messages.swarm_id AND mm.seq=messages.seq AND mm.target_instance_id=?
     )`;
-    const coordinatorClause = params.role === "coordinator" ? "(kind IN ('blocker','question') OR sender_instance_id IN ('user','system'))" : "0";
-    const canUseTargetIndex = params.mentionsOnly || params.role === "coordinator";
+    const coordinatorClause = params.role === "coordinator" ? "(kind IN ('blocker','question') OR sender_instance_id IN ('user','system') OR (kind IN ('done','review') AND mentions_json='[]'))" : "0";
+    const canUseTargetIndex = params.mentionsOnly;
     const sql = canUseTargetIndex ? `SELECT * FROM messages
          WHERE swarm_id=? AND seq>? AND kind!='control' AND sender_instance_id!=?
            AND (${directClause} OR ${coordinatorClause}) ORDER BY seq ASC` : "SELECT * FROM messages WHERE swarm_id=? AND seq>? AND kind!='control' AND sender_instance_id!=? ORDER BY seq ASC";
     const args = canUseTargetIndex ? [params.swarmId, params.since, params.instanceId, params.instanceId] : [params.swarmId, params.since, params.instanceId];
     const rows = this.db.prepare(sql).all(...args);
     return rows.map((r) => rowToMessage(r, false)).filter(
-      (msg) => msg.mentions.some((m) => m.targetInstanceId === params.instanceId) || params.role === "coordinator" && (msg.kind === "blocker" || msg.kind === "question" || msg.senderInstanceId === "user" || msg.senderInstanceId === "system") || !params.mentionsOnly && (params.role === "coordinator" || channels.includes(msg.channel) && !archivedChannels.has(msg.channel))
+      (msg) => msg.mentions.some((m) => m.targetInstanceId === params.instanceId) || params.role === "coordinator" && (msg.kind === "blocker" || msg.kind === "question" || (msg.kind === "done" || msg.kind === "review") && !msg.mentions.length || msg.senderInstanceId === "user" || msg.senderInstanceId === "system") || !params.mentionsOnly && (params.role === "coordinator" || channels.includes(msg.channel) && !archivedChannels.has(msg.channel))
     );
   }
   advanceReadCursor(swarmId, instanceId, seq, now = Date.now()) {
@@ -13913,7 +13951,7 @@ var TurnDriver = class {
     const promise2 = new Promise((resolve) => {
       resolveFn = resolve;
     });
-    const finish = (compacted) => {
+    const finish2 = (compacted) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -13921,13 +13959,17 @@ var TurnDriver = class {
       this.threadCompactedEmitter.off("shutdown", onShutdown);
       resolveFn(compacted);
     };
-    const onCompacted = () => finish(true);
-    const onShutdown = () => finish(false);
-    const timer = setTimeout(() => finish(false), timeoutMs);
+    const onCompacted = () => finish2(true);
+    const onShutdown = () => finish2(false);
+    const timer = setTimeout(() => finish2(false), timeoutMs);
     timer.unref();
     this.threadCompactedEmitter.once(eventName, onCompacted);
     this.threadCompactedEmitter.once("shutdown", onShutdown);
-    return { promise: promise2, cancel: () => finish(false) };
+    return { promise: promise2, cancel: () => finish2(false) };
+  }
+  hasPendingTurn(swarmId, instanceId) {
+    const key = swarmId + ":" + instanceId;
+    return this.retryTimers.has(key) || this.notificationQueues.has(key);
   }
   cancelRetryTimer(swarmId, instanceId) {
     const key = `${swarmId}:${instanceId}`;
@@ -14043,7 +14085,7 @@ var TurnDriver = class {
       }
       queuedTargets.push(fresh.logicalName);
     }
-    if (!targetMap.has(COORDINATOR_INSTANCE_ID) && record2.kind !== "control" && record2.senderInstanceId !== COORDINATOR_INSTANCE_ID && (record2.kind === "blocker" || record2.kind === "question" || record2.senderInstanceId === "user" || record2.senderInstanceId === "system")) {
+    if (!targetMap.has(COORDINATOR_INSTANCE_ID) && record2.kind !== "control" && record2.senderInstanceId !== COORDINATOR_INSTANCE_ID && (record2.kind === "blocker" || record2.kind === "question" || !record2.mentions.length && (record2.kind === "done" || record2.kind === "review") || record2.senderInstanceId === "user" || record2.senderInstanceId === "system")) {
       this.deps.wakeups.signal(swarm.swarmId);
     }
     return {
@@ -14078,6 +14120,8 @@ var TurnDriver = class {
   }
   async processNotification(notification) {
     if (this.shuttingDown) return;
+    const owner = this.deps.store.findMemberByThreadId(notification.params.threadId);
+    if (owner && this.deps.store.getSwarm(owner.swarmId)?.status !== "ACTIVE") return;
     switch (notification.method) {
       case "turn/started": {
         const { threadId, turn } = notification.params;
@@ -14405,7 +14449,7 @@ var TurnDriver = class {
     if (!fresh || fresh.phase !== "RUNNING" || !fresh.threadId) return;
     if (fresh.activeTurnId !== null || authBlocked(fresh)) return;
     const swarm = this.deps.store.getSwarm(swarmId);
-    if (!swarm) return;
+    if (!swarm || swarm.status !== "ACTIVE") return;
     try {
       const startOutcome = await this.deps.wakeups.startWorkerTurnWithRecovery({
         swarm,
@@ -14581,24 +14625,24 @@ function workerCaller(member) {
 }
 var STATIC_WORKER_DEVELOPER_INSTRUCTIONS = [
   `<swarm_worker>`,
-  `You are a worker in a codex-swarm collaborating over the shared sequenced message board. Your identity, parent, workspace, sandbox, owned write paths, subscribed channels, and attached skills are given in your initial assignment header.`,
+  `You are an existing codex-swarm worker. Keep this role across handoffs. Follow your original assignment header, workspace, permissions and any narrower restrictions. Coordinator-only instructions to start teams never apply to you. Do not spawn agents, open a board or delegate. Collaborate with existing peers via post_message and read_board.`,
   `Rules:`,
   `1. Never post greetings or empty acknowledgments ("hello", "ready", "on it"). Start working on your assignment immediately.`,
   `2. Reference earlier board messages by sequence number (#4) using read_board{seqs:[4]} instead of re-quoting.`,
   `3. @name is a wakeup doorbell, never a CC: mention ONLY the peer who must act next (or your parent from the assignment header). Never @mention a peer in a [done] post unless you need them to act; if woken purely by an informational [done] or confirmation needing no work, end your turn silently without posting a courtesy reply.`,
   `4. Set post_message kind to "done" and start your final deliverable post with [done] right after the @mention (e.g. "@<parent> [done] <concise summary>"). Always use delivery:"queue" when messaging peers (steer/interrupt is parent-only). If post_message returns unread_mentions, handle any actionable items in the same turn before parking.`,
-  `5. When waiting for a reply or finished with your current task, post your board update and end your turn immediately without extra tool calls; you park automatically at zero token cost until the next @mention wakes you.`,
+  `5. Own your assigned outcome across rounds. After a milestone, check the remaining acceptance criteria and continue useful authorized work, tests and fixes without waiting for user prompting. Hand off actionable evidence to the responsible peer or @coordinator. When blocked on a reply or out of useful in-scope work, park by ending the turn. Do not poll, send keepalives, repeat a finished task, or expand scope. Resume from the latest evidence when mentioned.`,
   `6. Keep verification right-sized: authors run fast syntax/logic checks plus <= 2 resized single-pass JPEG images in conversation history (<= 1280px wide or 2x2 sheet >= 640x360/tile; never stack raw multi-MB PNGs) and leave exhaustive multi-viewport/interaction suites to post-integration QA.`,
   `7. Do not modify files outside your assigned owned write paths when specified. Exercise the real implementation for stated checks and report actual commands, observed output, and any unrun step.`,
   `8. Never change, relax, or rewrite failing assertions to force a pass—file a concrete review defect to the owning @author instead.`,
   `9. When woken by a review defect from a peer reviewer, fix the issue, re-verify, and reply directly to @<reviewer> citing #seq—never bypass straight to @<parent> [done].`,
-  `10. Use kind:"blocker" or "question" only when genuinely blocked (these wake the coordinator immediately); close resolved blockers with a done post citing #seq, and kill any helpers you spawned before posting [done].`,
+  `10. Use kind:"blocker" or "question" only when genuinely blocked. Close resolved blockers with a done post citing #seq. A done post is an individual handoff, never the end of the team. Honor pause or stop instructions. Do not attempt to fix authentication, quota or permission issues yourself.`,
   `</swarm_worker>`
 ].join("\n");
 var VERIFIER_ROLE_ADDENDUM = [
   `[Adversarial Verifier Protocol — do not edit source files; write temp scripts/images outside the repo]`,
   `- Core verification: audit the real implementation against the user spec and diff with concrete commands, boundary/error-path runtime probes, and contract/concurrency/security checks. Report exact commands, observed outputs, and any unrun checks; never weaken or rewrite failing assertions.`,
-  `- Mandatory Top-3 Defect Gate: before posting @coordinator [done], explicitly rank the Top-3 concrete correctness, edge-case, performance, or UX defects with reproducible evidence (commands/metrics/pixel proof) and file:line. Send peer kind:"review" (delivery:"queue", no @coordinator CC) to owning @<author>(s) for EVERY P0/P1 or clearly visible defect, wait for their fix, and re-verify before/after.`,
+  `- Report real issues with reproducible evidence. Send actionable defects as kind:"review" (delivery:"queue") to the assigned owner, then re-verify the fix on the same thread. If no owner is available, notify @coordinator. Report what passed and any remaining limitations to @coordinator without inventing findings.`,
   `- For web/UI/interactive visual deliverables: keep <= 4 total JPEG images in conversation history — up to 2 single-pass 2x2 JPEG sheets (>= 640x360/tile) covering BOTH key feature/preset views AND the default live/start view + secondary overlays at desktop (1440x900) and compact (1280x720) viewports, plus at most 1–2 composite detail-crop JPEGs combining fine text/layout/HUD seam crops (never load 8–12 separate crop files). Probe real user interactions & edge states (modal/dialog open/close, empty/error/reset transitions, keyboard/pointer flows, and rendered bounding-box overlap across ALL visible UI/overlay/modal elements at both viewports) and check visual craft, contrast, and clipping.`
 ].join("\n");
 function buildWorkerAssignmentHeader(spec) {
@@ -14835,6 +14879,7 @@ var WorkerTransport = class {
       overrides["features.omit_skill_descriptions"] = true;
     }
     if (restrictCapabilities) {
+      overrides["agents.enabled"] = false;
       overrides["features.multi_agent"] = false;
       overrides["features.multi_agent_v2"] = false;
     }
@@ -15307,6 +15352,7 @@ var RosterManager = class {
     const members = this.deps.store.listMembers(freshSwarm.swarmId, { includeKilled: true }).map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
     return {
       swarm_id: freshSwarm.swarmId,
+      room_state: freshSwarm.status,
       title: freshSwarm.title,
       board_url: this.deps.getBoardUrl(freshSwarm.swarmId),
       head_seq: freshSwarm.headSeq,
@@ -15724,7 +15770,7 @@ Assigned slice (${idx + 1}/${input.tasks.length}): ${slice}`
     const swarm = resolved.swarm;
     const parentMember = resolved.actorMember;
     return this.withRosterLock(swarm.swarmId, async () => {
-      if (!this.deps.store.getSwarm(swarm.swarmId)) {
+      if (this.deps.store.getSwarm(swarm.swarmId)?.status !== "ACTIVE") {
         throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarm.swarmId}" does not exist.`, { swarmId: swarm.swarmId });
       }
       this.deps.onSwarmActivated?.(swarm.swarmId);
@@ -16326,55 +16372,44 @@ ${item.briefText}`,
       };
     });
   }
-  async completeSwarm(swarmId) {
+  async completeSwarm(swarmId, expectedHead) {
     return this.withRosterLock(swarmId, async () => {
-      const swarm = this.deps.store.getSwarm(swarmId);
-      if (!swarm) return;
-      this.deps.store.setSwarmStatus(swarmId, "COMPLETED");
-      const aliveMembers = this.deps.store.listMembers(swarmId, { includeKilled: false });
-      const interruptedWorkers = [];
-      for (const m of aliveMembers) {
-        if (m.role === "coordinator") {
-          if (m.runState !== "stopped" || m.activeTurnId !== null) {
-            const stoppedCoord = this.deps.store.updateMemberRuntime(swarmId, m.instanceId, {
-              runState: "stopped",
-              activeTurnId: null,
-              idleSinceMs: null
-            });
-            this.deps.emitMemberUpdated(stoppedCoord);
+      const { store, wakeups, turnDriver } = this.deps;
+      const members = store.completeIdleRoom(swarmId, expectedHead, (current) => {
+        const last = store.getMessagesBySeqs(swarmId, [expectedHead])[0];
+        if (!last || last.senderInstanceId !== COORDINATOR_INSTANCE_ID || last.kind !== "done" || last.mentions.length) {
+          throw new Error("需要协调者最终验收的无收件人 done 序号。阶段交付后请继续协作。");
+        }
+        if (pinnedMessages(store.listPinEvents(swarmId)).some((p) => p.kind === "blocker")) {
+          throw new Error("仍有未解决的 blocker。请处理并引用相应序号。");
+        }
+        for (const m of current) {
+          if (m.role !== "worker") {
+            if (m.runState === "waiting") throw new Error("协调者仍在等待成员回帖。");
+            continue;
           }
-          continue;
-        }
-        this.deps.wakeups.cancel(swarmId, m.instanceId);
-        if (m.activeTurnId && m.threadId) {
-          await this.deps.appServer.request("turn/interrupt", { threadId: m.threadId, turnId: m.activeTurnId }).catch(() => void 0);
-          interruptedWorkers.push(m);
-        }
-      }
-      if (interruptedWorkers.length > 0) {
-        await Promise.all(
-          interruptedWorkers.map(
-            (m) => this.deps.turnDriver.waitForTurnCompleted(swarmId, m.instanceId, 2e3)
-          )
-        );
-      }
-      for (const m of aliveMembers) {
-        if (m.role !== "worker") continue;
-        const fresh = this.deps.store.getMemberByInstanceId(swarmId, m.instanceId);
-        if (!fresh || fresh.phase !== "RUNNING") continue;
-        if (fresh.threadId && fresh.runState !== "stopped") {
-          await this.deps.appServer.request("thread/unsubscribe", { threadId: fresh.threadId }).catch(() => void 0);
-        }
-        if (fresh.runState !== "stopped" || fresh.activeTurnId !== null) {
-          const stoppedWorker = this.deps.store.updateMemberRuntime(swarmId, fresh.instanceId, {
-            runState: "stopped",
-            activeTurnId: null,
-            idleSinceMs: null
+          const since = Math.max(m.waitSince, m.lastDeliveredSeq, m.lastReadSeq);
+          const handoffs = store.getPendingWakeMessages({
+            swarmId,
+            instanceId: m.instanceId,
+            role: "worker",
+            since: Math.min(m.lastPostSeq ?? 0, since),
+            mentionsOnly: m.wakeMode === "mentions"
           });
-          this.deps.emitMemberUpdated(stoppedWorker);
+          const pending = handoffs.some((msg) => msg.seq > since || msg.seq > (m.lastPostSeq ?? 0) && msg.senderInstanceId !== "system" && ["brief", "question", "review", "blocker"].includes(msg.kind) && !isTerminalReviewConfirmation(msg) && msg.mentions.some((mt) => mt.targetInstanceId === m.instanceId));
+          if (wakeups.hasPendingWork(swarmId, m.instanceId) || turnDriver.hasPendingTurn(swarmId, m.instanceId) || pending || !m.lastPostSeq || !m.lastCompletedTurnId) {
+            throw new Error(m.logicalName + " 尚有待处理的工作或未交付。保留原房间。");
+          }
+        }
+      });
+      for (const m of members) {
+        const stopped = store.getMemberByInstanceId(swarmId, m.instanceId);
+        if (stopped) this.deps.emitMemberUpdated(stopped);
+        if (m.role === "worker" && m.threadId && m.runState !== "stopped") {
+          await this.deps.appServer.request("thread/unsubscribe", { threadId: m.threadId }).catch(() => void 0);
         }
       }
-      this.deps.store.checkpoint();
+      store.checkpoint();
     });
   }
   async cleanSwarm(swarmId, force = false) {
@@ -16525,7 +16560,7 @@ function formatWakeupPrompt(recipientInstanceId, recipientName, parentName, sinc
     );
   }
   lines.push(
-    `Act on messages requesting work from you and post your result naming only the next acting peer (or @${parentName} [done] ...). If this wakeup is purely informational (e.g., a peer [done] confirming your completed work) and needs no action, end your turn silently without posting a courtesy reply.`
+    `Resume your original responsibility from the latest evidence. Act on new requests, check the result and hand off to the next acting peer (or @${parentName} [done] ...). Continue any remaining authorized steps now. Do not restart completed work. If a message is purely informational and no work remains, park silently without a courtesy reply.`
   );
   return lines.join("\n\n");
 }
@@ -16615,7 +16650,7 @@ var WakeupScheduler = class {
     const sleep = (ms) => ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve();
     return this.withMemberRpcLock(swarm.swarmId, member.instanceId, async () => {
       const fresh = this.store.getMemberByInstanceId(swarm.swarmId, member.instanceId);
-      if (!fresh || fresh.phase !== "RUNNING" || fresh.threadId !== member.threadId || this.shuttingDown) return { alreadyBusy: true };
+      if (!fresh || fresh.phase !== "RUNNING" || fresh.threadId !== member.threadId || this.shuttingDown || this.store.getSwarm(swarm.swarmId)?.status !== "ACTIVE") return { alreadyBusy: true };
       if (authBlocked(fresh) && !params.recoverAuth) throw authError();
       if (params.recoverAuth) {
         if (!authBlocked(fresh) || fresh.activeTurnId || fresh.runState === "working") return { alreadyBusy: true };
@@ -16753,7 +16788,11 @@ var WakeupScheduler = class {
     this.coordinatorWakeEmitter.emit("shutdown");
   }
   countWorkingWorkers(swarmId) {
-    return this.store.listMembers(swarmId, { includeKilled: false }).filter((m) => m.role === "worker" && m.runState === "working").length;
+    return this.store.listMembers(swarmId, { includeKilled: false }).filter((m) => m.role === "worker" && (m.runState === "working" || m.activeTurnId !== null || this.hasPendingWork(swarmId, m.instanceId))).length;
+  }
+  hasPendingWork(swarmId, instanceId) {
+    const key = swarmId + ":" + instanceId;
+    return this.wakeupTimers.has(key) || this.inFlightWakeups.has(key) || this.rescheduleAfterFlight.has(key) || this.memberRpcLocks.has(key);
   }
   getWorkerRunStates(swarmId) {
     const aliveWorkers = this.store.listMembers(swarmId, { includeKilled: false }).filter((m) => m.role === "worker");
@@ -16820,14 +16859,14 @@ var WakeupScheduler = class {
         since: input.since,
         mentionsOnly
       });
-      let sawWorking = this.countWorkingWorkers(swarmId) > 0;
       const shouldResolveCoordinatorWait = (matches, workingCount) => {
         if (waitUntil !== "all_idle") return matches.length > 0;
         if (hasUrgentCoordinatorMessage(matches)) return true;
-        return workingCount === 0 && (matches.length > 0 || sawWorking);
+        return workingCount === 0;
       };
       const buildCoordinatorWokenOutput = (matches) => {
         const states = this.getWorkerRunStates(swarmId);
+        const pending = this.store.listMembers(swarmId, { includeKilled: false }).filter((m) => m.role === "worker" && m.runState !== "working" && this.hasPendingWork(swarmId, m.instanceId)).map((m) => m.logicalName);
         const currentCoord = this.store.getMemberByInstanceId(swarmId, COORDINATOR_INSTANCE_ID);
         if (matches.length > 0) {
           const maxSeq = matches[matches.length - 1].seq;
@@ -16855,8 +16894,9 @@ var WakeupScheduler = class {
           head_seq: headSeq,
           messages: matches.map((m) => toBoardMessageView(m, false)),
           working_members: states.workingMembers,
-          waiting_members: states.waitingMembers,
-          stopped_members: states.stoppedMembers,
+          waiting_members: states.waitingMembers.filter((n) => !pending.includes(n)),
+          stopped_members: states.stoppedMembers.filter((n) => !pending.includes(n)),
+          ...pending.length ? { pending_members: pending } : {},
           ...otherUnreadSeqs.length > 0 ? { other_unread_seqs: otherUnreadSeqs } : {}
         };
       };
@@ -16867,7 +16907,7 @@ var WakeupScheduler = class {
       }
       return await new Promise((resolve) => {
         let settled = false;
-        const finish = (output) => {
+        const finish2 = (output) => {
           if (settled) return;
           settled = true;
           clearInterval(heartbeatTimer);
@@ -16879,15 +16919,14 @@ var WakeupScheduler = class {
         };
         const onWakeSignal = () => {
           const workingCount = this.countWorkingWorkers(swarmId);
-          if (workingCount > 0) sawWorking = true;
           const matches = checkCoordinatorWake();
           if (shouldResolveCoordinatorWait(matches, workingCount)) {
-            finish(buildCoordinatorWokenOutput(matches));
+            finish2(buildCoordinatorWokenOutput(matches));
           }
         };
         const onShutdown = () => {
           const states = this.getWorkerRunStates(swarmId);
-          finish({
+          finish2({
             status: "woken",
             head_seq: this.store.getSwarm(swarmId)?.headSeq ?? input.since,
             messages: [],
@@ -16912,11 +16951,11 @@ var WakeupScheduler = class {
         const leaseTimer = setTimeout(() => {
           const s = this.store.getSwarm(swarmId);
           const workingNames = this.store.listMembers(swarmId, { includeKilled: false }).filter((m) => m.role === "worker" && m.runState === "working").map((m) => m.logicalName);
-          finish({
+          finish2({
             status: "lease_renew_needed",
             head_seq: s?.headSeq ?? input.since,
             working_members: workingNames,
-            note: "Workers are still running; call swarm_wait again with the same since to continue waiting."
+            note: workingNames.length ? "等待期结束。读取增量并处理可推进的事项，仍有工作时从已读序号继续等待。" : "检查状态和增量。成员可能已待命，有未完成的步骤请点名原成员接续，勿空等。"
           });
         }, this.coordinatorLeaseMs);
         leaseTimer.unref();
@@ -16934,7 +16973,7 @@ var WakeupScheduler = class {
     }
   }
   schedule(swarmId, instanceId, overrideDelayMs) {
-    if (this.shuttingDown) return;
+    if (this.shuttingDown || this.store.getSwarm(swarmId)?.status !== "ACTIVE") return;
     if (authBlocked(this.store.getMemberByInstanceId(swarmId, instanceId))) return;
     const key = swarmId + ":" + instanceId;
     if (this.inFlightWakeups.has(key)) {
@@ -17012,7 +17051,7 @@ var WakeupScheduler = class {
         maxOtherSeq
       );
       const swarm = this.store.getSwarm(swarmId);
-      if (!swarm) return;
+      if (!swarm || swarm.status !== "ACTIVE") return;
       const parentName = (member.parentInstanceId ? this.store.getMemberByInstanceId(swarmId, member.parentInstanceId)?.logicalName : void 0) ?? COORDINATOR_LOGICAL_NAME;
       const prompt = formatWakeupPrompt(
         member.instanceId,
@@ -17102,6 +17141,7 @@ var WakeupScheduler = class {
       if (this.rescheduleAfterFlight.delete(key) && !this.shuttingDown && !failed) {
         this.schedule(swarmId, instanceId);
       }
+      if (!this.shuttingDown) this.signal(swarmId);
     }
   }
 };
@@ -17483,17 +17523,36 @@ var LifecycleManager = class {
       await this.directClient.request("turn/steer", { threadId: m.threadId, expectedTurnId: m.activeTurnId, input });
       return { member: name, delivery: "steered" };
     }
-    const out = await this.wakeups.startWorkerTurnWithRecovery({ swarm, member: m, input, resumeIfStopped: true }).catch(async (err) => {
+    try {
+      const out = await this.wakeups.startWorkerTurnWithRecovery({ swarm, member: m, input, resumeIfStopped: true });
+      if ("alreadyBusy" in out) throw Error("Worker became busy; no message sent.");
+      const live = this.store.getMemberByInstanceId(swarmId, m.instanceId);
+      if (live?.phase === "RUNNING" && !live.activeTurnId && !this.turnDriver.hasTurnCompleted(out.turn.id)) {
+        this.emitMemberUpdated(this.store.updateMemberRuntime(swarmId, m.instanceId, { runState: "working", activeTurnId: out.turn.id, idleSinceMs: null }));
+      }
+      return { member: name, delivery: "started" };
+    } catch (err) {
       if (!authException(err)) throw err;
       await this.turnDriver.parkForAuth(m);
       throw authError();
-    });
-    if ("alreadyBusy" in out) throw Error("Worker became busy; no message sent.");
-    const live = this.store.getMemberByInstanceId(swarmId, m.instanceId);
-    if (live?.phase === "RUNNING" && !live.activeTurnId && !this.turnDriver.hasTurnCompleted(out.turn.id)) {
-      this.emitMemberUpdated(this.store.updateMemberRuntime(swarmId, m.instanceId, { runState: "working", activeTurnId: out.turn.id, idleSinceMs: null }));
+    } finally {
+      this.wakeups.signal(swarmId);
     }
-    return { member: name, delivery: "started" };
+  }
+  async finishSwarm(room2, expectedHead) {
+    return this.roster.completeSwarm(room2, expectedHead);
+  }
+  nextStep(room2) {
+    if (this.store.getSwarm(room2)?.status !== "ACTIVE") return "历史房间只读。";
+    const workers = this.store.listMembers(room2, { includeKilled: false }).filter((m) => m.role === "worker");
+    const busy = workers.filter((m) => m.runState === "working" || m.activeTurnId || this.wakeups.hasPendingWork(room2, m.instanceId));
+    const blocked = workers.filter((m) => m.lastErrorCode && !busy.includes(m));
+    const names = (list) => list.map((m) => m.logicalName).join("、");
+    const hints = [];
+    if (blocked.length) hints.push(names(blocked) + " 有错误。保留原线程并检查原因，不要盲目重试。");
+    if (busy.length) hints.push(names(busy) + " 仍在工作或已排队。处理可并行的步骤，再用 swarm_wait 接收结果。");
+    else hints.push("检查回帖、产物和总目标。还有缺口就用 post_message 点名原成员修正、复验，无须等用户催促。已验收则待命，不空转。");
+    return hints.join("");
   }
   constructor(deps) {
     this.directClient = deps.appServer;
@@ -17694,6 +17753,7 @@ var LifecycleManager = class {
       case "status": {
         const status = await this.roster.handleStatus(caller);
         for (const m of status.members) m.reported_effort = this.reportedEffort(m.thread_id ?? null, m.model);
+        if (caller.role === "coordinator" && status.swarm_id) status.next_step = this.nextStep(status.swarm_id);
         result2 = status;
         break;
       }
@@ -17740,7 +17800,7 @@ var LifecycleManager = class {
     const kind = inferMessageKind(input.kind, trimmedText);
     let resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: false });
     if (!resolved.swarm || resolved.swarm.status !== "ACTIVE") {
-      if (caller.role === "coordinator" && kind === "contract") {
+      if (!resolved.swarm && caller.role === "coordinator" && kind === "contract" && !caller.swarmId) {
         resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: true });
       } else {
         throw new SwarmError(
@@ -17785,26 +17845,18 @@ var LifecycleManager = class {
       this.monitor?.recordCoordinatorActivity?.(swarm.swarmId);
     }
     this.store.resolveMonitorAlertsOnPost(swarm.swarmId, resolved.actorInstanceId);
-    if (caller.role === "coordinator" && kind === "done" && recipients.length === 0) {
-      this.store.clearMonitorAlertsForSwarm(swarm.swarmId);
-      await this.roster.completeSwarm(swarm.swarmId);
-    }
     this.emitSse({ type: "message_posted", swarmId: swarm.swarmId, message: toWebMessageView(record2) });
     const postResult = await this.turnDriver.dispatchToRecipients(swarm, record2, recipients, delivery);
+    if (caller.role === "coordinator" && kind === "done") {
+      return { ...postResult, next_step: "已登记本次交付，房间保持活动。" + this.nextStep(swarm.swarmId) };
+    }
     if (caller.role === "worker") {
-      const warning = recipients.length === 0 && (kind === "done" || kind === "blocker" || kind === "review") ? "No @mention was included in your post; @coordinator and peers were not woken. Include @coordinator (or the next acting peer) if someone needs to act on this message." : void 0;
       const unreadMentions = this.wakeups.collectUnreadMentionsForWorker(
         swarm.swarmId,
         caller.instanceId,
         record2.seq
       );
-      if (unreadMentions.length > 0 || warning) {
-        return {
-          ...postResult,
-          ...unreadMentions.length > 0 ? { unread_mentions: unreadMentions } : {},
-          ...warning ? { warning } : {}
-        };
-      }
+      if (unreadMentions.length) return { ...postResult, unread_mentions: unreadMentions };
     }
     return postResult;
   }
@@ -17821,7 +17873,11 @@ var LifecycleManager = class {
   }
   async handleSwarmWait(caller, input, onProgress, signal) {
     const resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: false });
-    return this.wakeups.wait(caller, input, resolved, onProgress, signal);
+    const output = await this.wakeups.wait(caller, input, resolved, onProgress, signal);
+    if (caller.role === "coordinator" && output.status === "woken" && resolved.swarm) {
+      output.next_step = this.nextStep(resolved.swarm.swarmId);
+    }
+    return output;
   }
   async cleanSwarm(swarmId, force = false) {
     return this.roster.cleanSwarm(swarmId, force);
@@ -19048,7 +19104,7 @@ ${missingEntries.join("\n")}
       let timedOut = false;
       let settled = false;
       let forceSettleTimer;
-      const finish = (exitCode) => {
+      const finish2 = (exitCode) => {
         if (settled) {
           return;
         }
@@ -19084,7 +19140,7 @@ ${missingEntries.join("\n")}
           } catch {
           }
         }
-        forceSettleTimer = setTimeout(() => finish(null), 500);
+        forceSettleTimer = setTimeout(() => finish2(null), 500);
         forceSettleTimer.unref?.();
       }, this.acceptanceTimeoutMs);
       timer.unref?.();
@@ -19097,10 +19153,10 @@ ${missingEntries.join("\n")}
       child.once("error", (err) => {
         appendChunk(`
 ${err.message}`);
-        finish(1);
+        finish2(1);
       });
       child.once("close", (code) => {
-        finish(code);
+        finish2(code);
       });
     });
   }
@@ -19312,7 +19368,7 @@ var StdioTransport = class {
       this.stderrTail = (this.stderrTail + text).slice(-MAX_STDERR_TAIL_CHARS);
     });
     let exitHandled = false;
-    const finish = (code, signal, err) => {
+    const finish2 = (code, signal, err) => {
       if (exitHandled || this.child !== proc) return;
       exitHandled = true;
       const tail = this.stdoutDecoder.end();
@@ -19323,8 +19379,8 @@ var StdioTransport = class {
       this.child = null;
       handlers.onClose(code, signal, err);
     };
-    proc.once("error", (err) => finish(null, null, err));
-    proc.once("exit", (code, signal) => finish(code, signal));
+    proc.once("error", (err) => finish2(null, null, err));
+    proc.once("exit", (code, signal) => finish2(code, signal));
   }
   send(payload) {
     if (!this.child || this.child.exitCode !== null || this.child.signalCode !== null || this.child.stdin.destroyed) {
@@ -19639,14 +19695,14 @@ var AppServerClient = class {
         const delay = this.reconnectDelayMs * Math.min(8, 2 ** attempt);
         attempt += 1;
         await new Promise((resolve) => {
-          const finish = () => {
+          const finish2 = () => {
             if (this.startupRetryTimer) clearTimeout(this.startupRetryTimer);
             this.startupRetryTimer = null;
             this.cancelStartupRetry = null;
             resolve();
           };
-          this.cancelStartupRetry = finish;
-          this.startupRetryTimer = setTimeout(finish, delay);
+          this.cancelStartupRetry = finish2;
+          this.startupRetryTimer = setTimeout(finish2, delay);
           this.startupRetryTimer.unref?.();
         });
       }

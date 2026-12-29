@@ -3,6 +3,8 @@ import os,sys,subprocess,pathlib,json,tempfile,threading,http.server,shutil,uuid
 from pathlib import Path
 class Local(http.server.BaseHTTPRequestHandler):
     calls=[]
+    verifier_started=threading.Event()
+    allow_verifier=threading.Event()
     def log_message(self,*args):pass
     def do_GET(self): self.send_error(404)
     def do_POST(self):
@@ -13,6 +15,9 @@ class Local(http.server.BaseHTTPRequestHandler):
         ev("response.created",response={"id":uid})
         payload=json.dumps(body.get('input',[]))
         who="alpha" if 'for @alpha]' in payload else "verifier"
+        if who=="verifier":
+            Local.verifier_started.set()
+            assert Local.allow_verifier.wait(15)
         tools=[x['name'] for x in body.get('tools',[]) if 'name' in x and ('post_message' in x['name'] or 'swarm' in x['name'])]
         acted=bool(body.get('input')) and body['input'][-1].get('type')=='function_call_output'
         Local.calls.append((who,tools,acted))
@@ -37,6 +42,8 @@ wire_api = 'responses'
 requires_openai_auth = false
 [features]
 apps = false
+[agents]
+enabled = false
 """,encoding='utf8')
         env={**{k:v for k,v in os.environ.items() if k.upper() in {'PATH','SYSTEMROOT','COMSPEC','PATHEXT','TMP','TEMP','LOCALAPPDATA','APPDATA','PROGRAMFILES','PROGRAMFILES(X86)'}},'HOME':tmp,'USERPROFILE':tmp,'SWARM_ZH_BASIC':'1','CODEX_HOME':str(home),'CODEX_SWARM_HOME':str(base/'v2'),'CODEX_SWARM_CODEX_BIN':sys.argv[1],'CODEX_THREAD_ID':str(uuid.uuid4())}
         p=subprocess.Popen(['node',str(Path(sys.argv[2]).resolve())],env=env,cwd=project,stdin=-1,stdout=-1,stderr=-1)
@@ -83,12 +90,27 @@ apps = false
                 if len(first['members'])==2 and first['members'][1]['status']=='standby' and any(m['sender']=='alpha' for m in first['posts']):break
                 time.sleep(.15)
             print("first",len(Local.calls),[(m["name"],m["effort"],m["reported_effort"]) for m in first["members"]]);assert len(Local.calls)==2
-            call('swarm',action='add',members=[dict(name='verifier',brief='Peer wake',sandbox='read-only')])
+            added=call('swarm',action='add',members=[dict(name='verifier',brief='Peer wake',sandbox='read-only')])
+            assert Local.verifier_started.wait(15)
+            original={item['name']:item['thread_id'] for item in out['added']+added['added']}
+            checkpoint=call('post_message',kind='done',text='A delivered. B still working.')
+            assert 'verifier' in checkpoint['next_step']
+            try:call('finish_swarm',room=room,expected_head_seq=checkpoint['seq'])
+            except ValueError as e:assert '工作中' in str(e)
+            else:raise AssertionError('premature completion')
+            assert call('swarm',action='status')['room_state']=='ACTIVE'
+            call('post_message',kind='review',text='Next review after milestone')
+            Local.allow_verifier.set()
             d=wait(6)
+            assert {m['name']:m['agent_id'] for m in d['members'] if m['name'] in original}==original
+            print('PASS coordinator done while verifier active, same two worker threads continued')
             assert sum(1 for m in d['posts'] if m['sender']=='alpha')==2, 'peer wake failed'
             assert {'alpha','verifier'}<={m['sender'] for m in d['posts'] if m['kind']=='done'}
             old=len(Local.calls)
-            call('post_message',text='@alpha please respond again',kind='question')
+            dispatch=call('post_message',text='@alpha please respond again',kind='review')
+            result=call('swarm_wait',since=dispatch['seq'],wait_until='all_idle')
+            assert result['status']=='woken' and result['working_members']==[] and not result.get('pending_members')
+            assert any(m['agent']=='alpha' and m['instance_id']=='alpha#1' for m in result['messages'])
             d=wait(old+2)
             assert len(Local.calls)>old
             print("Wakeup confirmed",flush=True)
@@ -100,7 +122,13 @@ apps = false
             d=wait(old+2)
             assert len(Local.calls)>=old+2 and all("direct marker" not in m["body"] for m in d["posts"])
             print("Direct delivery confirmed, no public copy")
+            assert {m['name']:m['agent_id'] for m in d['members'] if m['name'] in original}==original
+            final=call('post_message',kind='done',text='Team acceptance complete')
+            assert call('finish_swarm',room=room,expected_head_seq=final['seq'])['status']=='COMPLETED'
+            assert call('open_board',room=room,project=str(project))['archived']
+            print('PASS original threads, all_idle handoff, explicit finish, read-only history')
         finally:
+            Local.allow_verifier.set()
             kill.cancel();p.stdin.close()
             try:p.wait(timeout=6)
             except subprocess.TimeoutExpired:p.kill();p.wait()

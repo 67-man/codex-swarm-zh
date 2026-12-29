@@ -556,6 +556,29 @@ export class SwarmStore {
     this.db.prepare("UPDATE swarms SET status=?, updated_at_ms=? WHERE swarm_id=?").run(status, now, swarmId);
   }
 
+  // Validate against the same SQLite snapshot that we close. No RPCs or
+  // asynchronous work may run between the final checks and the state change.
+  public completeIdleRoom(
+    swarmId: string, expectedHead: number, check: (members: MemberRecord[]) => void
+  ): MemberRecord[] {
+    return this.tx(() => {
+      const room = this.requireSwarm(swarmId);
+      if (room.status !== "ACTIVE" || room.headSeq !== expectedHead) {
+        throw new Error("房间状态或最新序号已变化。重新读取消息和状态后再判断。");
+      }
+      const members = this.listMembers(swarmId, {includeKilled: false});
+      if (members.some(m => m.activeTurnId || (m.role === "worker" && (m.runState === "working" || m.lastErrorCode)))) {
+        throw new Error("仍有成员工作中或遇到错误。保留原房间，不会中断成员。");
+      }
+      check(members);
+      const now = Date.now();
+      this.setSwarmStatus(swarmId, "COMPLETED", now);
+      this.db.prepare("UPDATE members SET run_state='stopped',idle_since_ms=NULL,updated_at_ms=? WHERE swarm_id=? AND phase='RUNNING'").run(now, swarmId);
+      this.clearMonitorAlertsForSwarm(swarmId, now);
+      return members;
+    });
+  }
+
   public setWorkerTemplateThread(swarmId: string, threadId: string, force = false): string {
     return this.tx(() => {
       if (force) {
@@ -1014,6 +1037,7 @@ export class SwarmStore {
   private insertMessageRow(params: MessageInput): BoardMessageRecord {
     const channel = params.channelName ?? MAIN_CHANNEL_NAME;
     const swarm = this.requireSwarm(params.swarmId);
+    if (swarm.status !== "ACTIVE") throw new SwarmError("MEMBER_NOT_FOUND", "房间已结束，历史消息只读。");
     this.requireChannel(params.swarmId, channel, params.kind === "control");
     const seq = swarm.headSeq + 1;
     const now = params.nowMs ?? Date.now();
@@ -1249,9 +1273,9 @@ export class SwarmStore {
       WHERE mm.swarm_id=messages.swarm_id AND mm.seq=messages.seq AND mm.target_instance_id=?
     )`;
     const coordinatorClause = params.role === "coordinator"
-      ? "(kind IN ('blocker','question') OR sender_instance_id IN ('user','system'))"
+      ? "(kind IN ('blocker','question') OR sender_instance_id IN ('user','system') OR (kind IN ('done','review') AND mentions_json='[]'))"
       : "0";
-    const canUseTargetIndex = params.mentionsOnly || params.role === "coordinator";
+    const canUseTargetIndex = params.mentionsOnly;
     const sql = canUseTargetIndex
       ? `SELECT * FROM messages
          WHERE swarm_id=? AND seq>? AND kind!='control' AND sender_instance_id!=?
@@ -1269,6 +1293,7 @@ export class SwarmStore {
           (params.role === "coordinator" &&
             (msg.kind === "blocker" ||
               msg.kind === "question" ||
+              ((msg.kind === "done" || msg.kind === "review") && !msg.mentions.length) ||
               msg.senderInstanceId === "user" ||
               msg.senderInstanceId === "system")) ||
           (!params.mentionsOnly &&

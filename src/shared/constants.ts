@@ -4,7 +4,7 @@ import path from "node:path";
 import type { SandboxMode } from "./contracts.js";
 import { SwarmError } from "./errors.js";
 
-export const CODEX_SWARM_VERSION = "0.1.0-beta.1";
+export const CODEX_SWARM_VERSION = "0.1.0-beta.2";
 
 export const MAIN_CHANNEL_NAME = "main";
 export const COORDINATOR_INSTANCE_ID = "coordinator#1";
@@ -32,7 +32,8 @@ export const INTERRUPT_WAIT_TIMEOUT_MS = 5_000;
 export const WORKER_IDLE_EVICT_MS = 1_800_000;
 export const WORKER_IDLE_SCAN_INTERVAL_MS = 60_000;
 export const COORDINATOR_WAIT_HEARTBEAT_MS = 30_000;
-export const COORDINATOR_WAIT_LEASE_MS = 1_800_000;
+// Return control to the coordinator before the desktop MCP tool timeout.
+export const COORDINATOR_WAIT_LEASE_MS = 45_000;
 export const MONITOR_SCAN_INTERVAL_MS = 15_000;
 export const MONITOR_QUIET_THRESHOLD_MS = 20_000;
 export const MONITOR_REPEAT_COOLDOWN_MS = 180_000;

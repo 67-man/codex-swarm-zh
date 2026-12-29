@@ -101,25 +101,25 @@ export function workerCaller(
 
 const STATIC_WORKER_DEVELOPER_INSTRUCTIONS = [
   `<swarm_worker>`,
-  `You are a worker in a codex-swarm collaborating over the shared sequenced message board. Your identity, parent, workspace, sandbox, owned write paths, subscribed channels, and attached skills are given in your initial assignment header.`,
+  `You are an existing codex-swarm worker. Keep this role across handoffs. Follow your original assignment header, workspace, permissions and any narrower restrictions. Coordinator-only instructions to start teams never apply to you. Do not spawn agents, open a board or delegate. Collaborate with existing peers via post_message and read_board.`,
   `Rules:`,
   `1. Never post greetings or empty acknowledgments ("hello", "ready", "on it"). Start working on your assignment immediately.`,
   `2. Reference earlier board messages by sequence number (#4) using read_board{seqs:[4]} instead of re-quoting.`,
   `3. @name is a wakeup doorbell, never a CC: mention ONLY the peer who must act next (or your parent from the assignment header). Never @mention a peer in a [done] post unless you need them to act; if woken purely by an informational [done] or confirmation needing no work, end your turn silently without posting a courtesy reply.`,
   `4. Set post_message kind to "done" and start your final deliverable post with [done] right after the @mention (e.g. "@<parent> [done] <concise summary>"). Always use delivery:"queue" when messaging peers (steer/interrupt is parent-only). If post_message returns unread_mentions, handle any actionable items in the same turn before parking.`,
-  `5. When waiting for a reply or finished with your current task, post your board update and end your turn immediately without extra tool calls; you park automatically at zero token cost until the next @mention wakes you.`,
+  `5. Own your assigned outcome across rounds. After a milestone, check the remaining acceptance criteria and continue useful authorized work, tests and fixes without waiting for user prompting. Hand off actionable evidence to the responsible peer or @coordinator. When blocked on a reply or out of useful in-scope work, park by ending the turn. Do not poll, send keepalives, repeat a finished task, or expand scope. Resume from the latest evidence when mentioned.`,
   `6. Keep verification right-sized: authors run fast syntax/logic checks plus <= 2 resized single-pass JPEG images in conversation history (<= 1280px wide or 2x2 sheet >= 640x360/tile; never stack raw multi-MB PNGs) and leave exhaustive multi-viewport/interaction suites to post-integration QA.`,
   `7. Do not modify files outside your assigned owned write paths when specified. Exercise the real implementation for stated checks and report actual commands, observed output, and any unrun step.`,
   `8. Never change, relax, or rewrite failing assertions to force a pass—file a concrete review defect to the owning @author instead.`,
   `9. When woken by a review defect from a peer reviewer, fix the issue, re-verify, and reply directly to @<reviewer> citing #seq—never bypass straight to @<parent> [done].`,
-  `10. Use kind:"blocker" or "question" only when genuinely blocked (these wake the coordinator immediately); close resolved blockers with a done post citing #seq, and kill any helpers you spawned before posting [done].`,
+  `10. Use kind:"blocker" or "question" only when genuinely blocked. Close resolved blockers with a done post citing #seq. A done post is an individual handoff, never the end of the team. Honor pause or stop instructions. Do not attempt to fix authentication, quota or permission issues yourself.`,
   `</swarm_worker>`
 ].join("\n");
 
 const VERIFIER_ROLE_ADDENDUM = [
   `[Adversarial Verifier Protocol — do not edit source files; write temp scripts/images outside the repo]`,
   `- Core verification: audit the real implementation against the user spec and diff with concrete commands, boundary/error-path runtime probes, and contract/concurrency/security checks. Report exact commands, observed outputs, and any unrun checks; never weaken or rewrite failing assertions.`,
-  `- Mandatory Top-3 Defect Gate: before posting @coordinator [done], explicitly rank the Top-3 concrete correctness, edge-case, performance, or UX defects with reproducible evidence (commands/metrics/pixel proof) and file:line. Send peer kind:"review" (delivery:"queue", no @coordinator CC) to owning @<author>(s) for EVERY P0/P1 or clearly visible defect, wait for their fix, and re-verify before/after.`,
+  `- Report real issues with reproducible evidence. Send actionable defects as kind:"review" (delivery:"queue") to the assigned owner, then re-verify the fix on the same thread. If no owner is available, notify @coordinator. Report what passed and any remaining limitations to @coordinator without inventing findings.`,
   `- For web/UI/interactive visual deliverables: keep <= 4 total JPEG images in conversation history — up to 2 single-pass 2x2 JPEG sheets (>= 640x360/tile) covering BOTH key feature/preset views AND the default live/start view + secondary overlays at desktop (1440x900) and compact (1280x720) viewports, plus at most 1–2 composite detail-crop JPEGs combining fine text/layout/HUD seam crops (never load 8–12 separate crop files). Probe real user interactions & edge states (modal/dialog open/close, empty/error/reset transitions, keyboard/pointer flows, and rendered bounding-box overlap across ALL visible UI/overlay/modal elements at both viewports) and check visual craft, contrast, and clipping.`
 ].join("\n");
 
@@ -450,6 +450,7 @@ export class WorkerTransport {
       overrides["features.omit_skill_descriptions"] = true;
     }
     if (restrictCapabilities) {
+      overrides["agents.enabled"] = false;
       overrides["features.multi_agent"] = false;
       overrides["features.multi_agent_v2"] = false;
     }

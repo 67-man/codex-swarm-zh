@@ -313,6 +313,8 @@ export interface SwarmMemberStatusView {
 
 export interface SwarmStatusOutput {
   swarm_id: string;
+  room_state?: SwarmStatus;
+  next_step?: string;
   title: string;
   board_url: string;
   head_seq: number;
@@ -441,6 +443,7 @@ export interface PostMessageUnreadMentionView {
 
 export interface PostMessageOutput {
   status: "posted";
+  next_step?: string;
   seq: number;
   channel: string;
   kind: MessageKind;
@@ -490,6 +493,8 @@ export interface SwarmWaitInput {
 
 export interface SwarmWaitWokenOutput {
   status: "woken";
+  next_step?: string;
+  pending_members?: string[];
   head_seq: number;
   messages: BoardMessageView[];
   working_members?: string[];

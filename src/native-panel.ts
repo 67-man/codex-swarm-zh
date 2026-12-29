@@ -10,7 +10,7 @@ import {effortLevels} from "./shared/effort.js";
 import type {SwarmStore} from "./store/swarm-store.js";
 import type {LifecycleManager} from "./engine/lifecycle-manager.js";
 import {canonicalizePath} from "./shared/paths.js";
-const uri="ui://swarm-zh/v0.1.0-beta.1/board.html",mimeType="text/html;profile=mcp-app";
+const uri="ui://swarm-zh/v0.1.0-beta.2/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const room=z.string().regex(/^[0-9a-f-]{36}$/);
 const open=z.strictObject({project:z.string().min(1),title:z.string().min(1).max(240).optional(),room:room.optional(),model:z.string().min(1).max(128).optional(),coordinator_effort:z.enum(effortLevels).optional().describe("当前主会话实际档位；未确认时省略。新建同模型成员默认继承。")});
@@ -18,15 +18,19 @@ const state=z.strictObject({room,after:z.number().int().nonnegative().default(0)
 const result=(d:unknown,ui=false)=>({structuredContent:d,content:[{type:"text",text:JSON.stringify(d)}],...(ui?{_meta:meta}:{})});
 const schema=(v:z.ZodType)=>z.toJSONSchema(v,{io:"input"});
 const direct=z.strictObject({room,name:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}$/),text:z.string().trim().min(1).max(8000)});
+const finish=z.strictObject({
+  room, expected_head_seq:z.number().int().positive().describe("全体验收后协调者最新的无收件人 done 序号。")
+});
 const recovery=z.strictObject({
   room,instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/),
   thread_id:z.string().min(1).max(144),brief_seq:z.number().int().positive(),
   worker_auth_restored:z.literal(true)
 });
 const tools=[
+ {name:"finish_swarm",description:"仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。",inputSchema:schema(finish),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
  {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
- {name:"open_board",description:"Open the native Swarm board. New team: absolute project, title and actual Codex model. For history use room and project only.",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
+ {name:"open_board",description:"开始蜂群协作、委派子任务或复用同一组 worker 的原生内嵌看板。新团队传绝对项目路径、目标标题和实际模型。重开卡片只传 project 和 room。",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
  {name:"view_state",description:"Embedded board synchronization only.",inputSchema:schema(state),annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"panel_status",description:"Check actual embedded UI handshake and active room before starting workers.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}}
 ];
@@ -60,6 +64,14 @@ export class NativePanel{
    return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,archived:id!==this.active||r.status!=="ACTIVE"};
  }
  async special(name:string,raw:unknown){
+   if(name==="finish_swarm"){
+     const d=finish.parse(raw);
+     if(!this.active||d.room!==this.active||this.lastRoom!==this.active)
+       throw Error("只能结束本会话当前活动的房间。");
+     await this.lifecycle.finishSwarm(d.room,d.expected_head_seq);
+     if(this.active===d.room)this.active="";
+     return result({room:d.room,status:"COMPLETED",archived:true});
+   }
    if(name==="open_board"){
      const a=open.parse(raw);
      if(!path.isAbsolute(a.project)||!fs.statSync(a.project).isDirectory())throw Error("Absolute project directory required.");
@@ -73,7 +85,7 @@ export class NativePanel{
        id=(out as {swarm_id:string}).swarm_id;
        this.active=id;this.project=project;
      }
-     if(a.room&&a.coordinator_effort&&id===this.active&&project===this.project){
+     if(a.room&&a.coordinator_effort&&id===this.active&&project===this.project&&this.store.getSwarm(id)?.status==="ACTIVE"){
        this.store.updateMemberRuntime(id,"coordinator#1",{effort:a.coordinator_effort});
      }
      this.allowed.set(id,project);this.lastRoom=id;
@@ -101,12 +113,13 @@ export class NativePanel{
    }
    if(name==="panel_status"){
      const v=this.viewed.get(this.lastRoom);
-     return result({room:this.lastRoom,mode:v?.mode??"no-handshake",last_sync_ms:v?.time??null,ready:!!v&&Date.now()-v.time<30000});
+     const active=!!this.active&&this.lastRoom===this.active&&this.store.getSwarm(this.active)?.status==="ACTIVE";
+     return result({room:this.lastRoom,active,mode:v?.mode??"no-handshake",last_sync_ms:v?.time??null,ready:!!v&&Date.now()-v.time<30000});
    }
    return null;
  }
  prepare(name:string,arg:unknown){
-   if(!this.active||this.lastRoom!==this.active)throw Error("Call open_board via native MCP first.");
+   if(!this.active||this.lastRoom!==this.active||this.store.getSwarm(this.active)?.status!=="ACTIVE")throw Error("Call open_board via native MCP first.");
    const a=structuredClone(arg) as Record<string,unknown>;
    if(name==="swarm"&&a.action==="add"){
      if(this.store.listMembers(this.active,{includeKilled:false}).some(m=>m.role==="worker" && authBlocked(m)))

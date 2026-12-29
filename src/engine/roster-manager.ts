@@ -46,6 +46,8 @@ import {
 } from "../shared/paths.js";
 import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
+import { pinnedMessages } from "./board-engine.js";
+import { isTerminalReviewConfirmation } from "./deterministic-monitor.js";
 import type { WakeupScheduler } from "./wakeup-scheduler.js";
 import {
   buildWorkerAssignmentHeader,
@@ -198,6 +200,7 @@ export class RosterManager {
       .map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
     return {
       swarm_id: freshSwarm.swarmId,
+      room_state: freshSwarm.status,
       title: freshSwarm.title,
       board_url: this.deps.getBoardUrl(freshSwarm.swarmId),
       head_seq: freshSwarm.headSeq,
@@ -749,7 +752,7 @@ export class RosterManager {
     const parentMember = resolved.actorMember!;
 
     return this.withRosterLock(swarm.swarmId, async () => {
-      if (!this.deps.store.getSwarm(swarm.swarmId)) {
+      if (this.deps.store.getSwarm(swarm.swarmId)?.status !== "ACTIVE") {
         throw new SwarmError("MEMBER_NOT_FOUND", `Swarm "${swarm.swarmId}" does not exist.`, { swarmId: swarm.swarmId });
       }
       this.deps.onSwarmActivated?.(swarm.swarmId);
@@ -1457,64 +1460,52 @@ export class RosterManager {
     });
   }
 
-  public async completeSwarm(swarmId: string): Promise<void> {
+  public async completeSwarm(swarmId: string, expectedHead: number): Promise<void> {
     return this.withRosterLock(swarmId, async () => {
-      const swarm = this.deps.store.getSwarm(swarmId);
-      if (!swarm) return;
-
-      this.deps.store.setSwarmStatus(swarmId, "COMPLETED");
-      const aliveMembers = this.deps.store.listMembers(swarmId, { includeKilled: false });
-      const interruptedWorkers: MemberRecord[] = [];
-
-      for (const m of aliveMembers) {
-        if (m.role === "coordinator") {
-          if (m.runState !== "stopped" || m.activeTurnId !== null) {
-            const stoppedCoord = this.deps.store.updateMemberRuntime(swarmId, m.instanceId, {
-              runState: "stopped",
-              activeTurnId: null,
-              idleSinceMs: null
-            });
-            this.deps.emitMemberUpdated(stoppedCoord);
+      const {store, wakeups, turnDriver} = this.deps;
+      const members = store.completeIdleRoom(swarmId, expectedHead, current => {
+        const last = store.getMessagesBySeqs(swarmId, [expectedHead])[0];
+        if (!last || last.senderInstanceId !== COORDINATOR_INSTANCE_ID ||
+            last.kind !== "done" || last.mentions.length) {
+          throw new Error("需要协调者最终验收的无收件人 done 序号。阶段交付后请继续协作。");
+        }
+        if (pinnedMessages(store.listPinEvents(swarmId)).some(p => p.kind === "blocker")) {
+          throw new Error("仍有未解决的 blocker。请处理并引用相应序号。");
+        }
+        for (const m of current) {
+          if (m.role !== "worker") {
+            if (m.runState === "waiting") throw new Error("协调者仍在等待成员回帖。");
+            continue;
           }
-          continue;
-        }
-        this.deps.wakeups.cancel(swarmId, m.instanceId);
-        if (m.activeTurnId && m.threadId) {
-          await this.deps.appServer
-            .request("turn/interrupt", { threadId: m.threadId, turnId: m.activeTurnId })
-            .catch(() => undefined);
-          interruptedWorkers.push(m);
-        }
-      }
-
-      if (interruptedWorkers.length > 0) {
-        await Promise.all(
-          interruptedWorkers.map((m) =>
-            this.deps.turnDriver.waitForTurnCompleted(swarmId, m.instanceId, 2_000)
-          )
-        );
-      }
-
-      for (const m of aliveMembers) {
-        if (m.role !== "worker") continue;
-        const fresh = this.deps.store.getMemberByInstanceId(swarmId, m.instanceId);
-        if (!fresh || fresh.phase !== "RUNNING") continue;
-        if (fresh.threadId && fresh.runState !== "stopped") {
-          await this.deps.appServer
-            .request("thread/unsubscribe", { threadId: fresh.threadId })
-            .catch(() => undefined);
-        }
-        if (fresh.runState !== "stopped" || fresh.activeTurnId !== null) {
-          const stoppedWorker = this.deps.store.updateMemberRuntime(swarmId, fresh.instanceId, {
-            runState: "stopped",
-            activeTurnId: null,
-            idleSinceMs: null
+          const since = Math.max(m.waitSince, m.lastDeliveredSeq, m.lastReadSeq);
+          const handoffs = store.getPendingWakeMessages({
+            swarmId, instanceId: m.instanceId, role: "worker",
+            since: Math.min(m.lastPostSeq ?? 0, since),
+            mentionsOnly: m.wakeMode === "mentions"
           });
-          this.deps.emitMemberUpdated(stoppedWorker);
+          // Delivery is not evidence of a reply. A handoff can arrive after
+          // the worker's last result and be read during an otherwise silent turn.
+          const pending = handoffs.some(msg => msg.seq > since || (
+            msg.seq > (m.lastPostSeq ?? 0) && msg.senderInstanceId !== "system" &&
+            ["brief", "question", "review", "blocker"].includes(msg.kind) && !isTerminalReviewConfirmation(msg) &&
+            msg.mentions.some(mt => mt.targetInstanceId === m.instanceId)
+          ));
+          if (wakeups.hasPendingWork(swarmId, m.instanceId) || turnDriver.hasPendingTurn(swarmId, m.instanceId) ||
+              pending || !m.lastPostSeq || !m.lastCompletedTurnId) {
+            throw new Error(m.logicalName + " 尚有待处理的工作或未交付。保留原房间。");
+          }
+        }
+      });
+      // Completion is explicit and only for an already idle team. Never
+      // interrupt a turn, delete a thread, or discard workspace changes here.
+      for (const m of members) {
+        const stopped = store.getMemberByInstanceId(swarmId, m.instanceId);
+        if (stopped) this.deps.emitMemberUpdated(stopped);
+        if (m.role === "worker" && m.threadId && m.runState !== "stopped") {
+          await this.deps.appServer.request("thread/unsubscribe", {threadId: m.threadId}).catch(() => undefined);
         }
       }
-
-      this.deps.store.checkpoint();
+      store.checkpoint();
     });
   }
 

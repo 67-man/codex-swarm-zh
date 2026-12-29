@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
  root=Path(tmp)
  home=root/'home'
  home.mkdir()
- (home/'config.toml').write_text('[features]\napps=false\nenable_mcp_apps=true\n',encoding='utf8')
+ (home/'config.toml').write_text('[features]\napps=false\nenable_mcp_apps=true\n[agents]\nenabled=false\n',encoding='utf8')
  env={k:v for k,v in os.environ.items() if k.upper() in {'PATH','SYSTEMROOT','COMSPEC','PATHEXT','TMP','TEMP','LOCALAPPDATA','APPDATA','PROGRAMFILES','PROGRAMFILES(X86)'}}
  env.update(CODEX_HOME=str(home),CODEX_SWARM_HOME=str(root/'state'),USERPROFILE=str(root),HOME=str(root),GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='never')
  def cli(*args):
@@ -43,7 +43,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   assert matches,'No enabled Swarm skill'
   print("Skill:",matches)
   status=request(3,"mcpServerStatus/list",serverName="swarm")['data']
-  assert status and 'open_board' in status[0]['tools'],'Installed MCP server did not report open_board'
+  assert status and {'open_board','panel_status','finish_swarm','post_message','swarm_wait'}.issubset(status[0]['tools']),'Missing current swarm tools'
+  print("Swarm enabled with built-in agent tools disabled")
   target=status[0]['tools']['open_board']['_meta']['ui']['resourceUri']
   data=request(4,'mcpServer/resource/read',server='swarm',uri=target)
   text=data['contents'][0]['text']

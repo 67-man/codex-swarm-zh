@@ -29,7 +29,7 @@ const TERMINAL_REVIEW_PASS_RE =
 const REVIEW_ACTION_REQUEST_RE =
   /\b(?:fix|please\s+(?:update|change|revise|address|check|confirm|fix)|p0|p1|blocker|failed|defect|regression|bug|changes?\s+requested|action\s+required)\b|请(?:修正|修改|修复|补|更新|更正|核查|核对|复验|拒绝|处理|确认|调整|改)|需修|缺陷|阻塞|缺口|漏洞/i;
 
-function isTerminalReviewConfirmation(msg: BoardMessageRecord): boolean {
+export function isTerminalReviewConfirmation(msg: BoardMessageRecord): boolean {
   if (msg.kind !== "review") return false;
   return TERMINAL_REVIEW_PASS_RE.test(msg.bodyText) && !REVIEW_ACTION_REQUEST_RE.test(msg.bodyText);
 }
@@ -225,6 +225,11 @@ export class DeterministicMonitor implements IDeterministicMonitor {
     );
     const coordLastRead = coordinator?.lastReadSeq ?? 0;
 
+    // Do not ping workers through an explicit coordinator hold.
+    const tail = nonSystemMessages.at(-1);
+    const coordinatorNote = tail?.senderInstanceId === COORDINATOR_INSTANCE_ID && !tail.mentions.length;
+    if (coordinatorNote && tail.kind === "blocker") return;
+
     // Priority 1: Unaddressed result post — inspect only each alive worker's LATEST non-system, non-brief post
     const latestWorkerPost = new Map<string, BoardMessageRecord>();
     for (const m of nonSystemMessages) {
@@ -354,7 +359,10 @@ export class DeterministicMonitor implements IDeterministicMonitor {
       return;
     }
 
-    if (suppressedActiveUnanswered || workers.length!==aliveWorkers.length) {
+    // Keep detecting unanswered handoffs after a partial delivery, but avoid
+    // sending generic idle alerts after a coordinator checkpoint.
+    if (suppressedActiveUnanswered || workers.length!==aliveWorkers.length ||
+        (coordinatorNote && tail.kind === "done")) {
       return;
     }
 
@@ -376,7 +384,7 @@ export class DeterministicMonitor implements IDeterministicMonitor {
     if (this.recordAlertIfAllowed(swarm, idleFingerprint, "idle_unfinished", nowMs)) {
       await this.emitSystemPost(
         swarm.swarmId,
-        `@coordinator [stall] All workers are idle at #${lastNonSystemSeq} and awaiting next assignment.`
+        `@coordinator [stall] 成员已待命，最新进度 #${lastNonSystemSeq}。核对总目标和交付，有缺口请点名原成员接续或复验，已完成则保留待命。`
       );
     }
   }

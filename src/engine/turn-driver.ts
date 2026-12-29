@@ -125,6 +125,11 @@ export class TurnDriver {
     return { promise, cancel: () => finish(false) };
   }
 
+  public hasPendingTurn(swarmId: string, instanceId: string): boolean {
+    const key = swarmId + ":" + instanceId;
+    return this.retryTimers.has(key) || this.notificationQueues.has(key);
+  }
+
   private cancelRetryTimer(swarmId: string, instanceId: string): void {
     const key = `${swarmId}:${instanceId}`;
     const existing = this.retryTimers.get(key);
@@ -277,6 +282,7 @@ export class TurnDriver {
       record.senderInstanceId !== COORDINATOR_INSTANCE_ID &&
       (record.kind === "blocker" ||
         record.kind === "question" ||
+        (!record.mentions.length && (record.kind === "done" || record.kind === "review")) ||
         record.senderInstanceId === "user" ||
         record.senderInstanceId === "system")
     ) {
@@ -319,6 +325,8 @@ export class TurnDriver {
 
   private async processNotification(notification: ServerNotification): Promise<void> {
     if (this.shuttingDown) return;
+    const owner = this.deps.store.findMemberByThreadId(notification.params.threadId);
+    if (owner && this.deps.store.getSwarm(owner.swarmId)?.status !== "ACTIVE") return;
     switch (notification.method) {
       case "turn/started": {
         const { threadId, turn } = notification.params;
@@ -704,7 +712,7 @@ export class TurnDriver {
     if (fresh.activeTurnId !== null || authBlocked(fresh)) return;
 
     const swarm = this.deps.store.getSwarm(swarmId);
-    if (!swarm) return;
+    if (!swarm || swarm.status !== "ACTIVE") return;
 
     try {
       const startOutcome = await this.deps.wakeups.startWorkerTurnWithRecovery({

@@ -1,7 +1,7 @@
 interface:
   display_name: "蜂群 · Swarm"
-  short_description: "打开中文看板，查看独立工作线程的任务、消息与关系图"
-  default_prompt: "用 $swarm 先打开看板，检查连接后等我指定任务。"
+  short_description: "在内嵌看板中组织独立工作线程，持续分工、修正和交叉复验"
+  default_prompt: "用 $swarm 打开内嵌看板，复用同一组成员持续协作，直到我的目标完成并通过验证。"
   brand_color: "#B1780D"
 policy:
-  allow_implicit_invocation: false
+  allow_implicit_invocation: true

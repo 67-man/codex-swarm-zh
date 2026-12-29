@@ -207,7 +207,7 @@ export const postMessageInputSchema = z
   .object({
     text: z.string().min(1).max(32768).refine((text) => text.trim().length > 0, "Message text must contain non-whitespace characters.").describe("Message body. Close a blocker with a done post citing its #seq."),
     channel: z.string().min(1).optional().describe("Target channel name (defaults to caller's primary active channel or 'main')."),
-    kind: postableMessageKindEnum.describe("Use contract, decision, discovery, question, review, blocker or done. Use done with a #seq reference to close a blocker."),
+    kind: postableMessageKindEnum.describe("Use contract, decision, discovery, question, review, blocker or done. A done post records one handoff only. Cite #seq to close a resolved blocker."),
     artifacts: z.array(messageArtifactSchema).optional().describe("Optional structured file, commit, diff, screenshot, or log attachments."),
     delivery: deliveryModeEnum.default("queue").describe("Delivery mode for running recipients: 'queue' (default; required for peer worker messages), 'steer' (live mid-turn guidance; coordinator or parent-to-helper only), or 'interrupt' (coordinator or parent-to-helper only).")
   })
@@ -258,11 +258,11 @@ export function parseSwarmWaitInput(raw: unknown): SwarmWaitInput {
 }
 
 const WORKER_SWARM_TOOL_DESCRIPTION =
-  "Manage helper workers, channels, and models in the Codex swarm. Actions: status, models, add (spawn helpers when genuinely split into independent subtasks), model (self or helpers), kill (your helpers only; clean up before posting [done]), channel, merge (direct helpers only). 'title' is coordinator-only.";
+  "Only action='status' is available to workers. Use post_message to collaborate with existing peers. Do not spawn helpers.";
 
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
-  defineTool("swarm", "Manage the Codex swarm roster, channels, models, and isolated Git workspaces. Actions: status, models, add, model, kill, title, channel, merge.", swarmSchema),
-  defineTool("post_message", "Post a sequenced message to the shared swarm board. Use @<name>, @<groupPrefix>, @#<channel>, or @all to wake recipients.", postMessageInputSchema),
+  defineTool("swarm", "蜂群插件。委派和并行工作先 open_board。用 status 查现有团队、title 设分工、add 增加成员。原成员待命后用 post_message 点名接续，勿重复创建。也支持 models、model、kill、channel、merge。", swarmSchema),
+  defineTool("post_message", "在蜂群共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "Coordinator async wait for new board messages after the highest seq you have read (supports wait_until='all_idle' convergence with progress heartbeats). When calling via an outer code_mode/exec wrapper, pass a long yield_time_ms (e.g. 60000) to the outer wrapper—NEVER pass yield_time_ms inside swarm_wait arguments (strict schema rejects unknown keys)—and never micro-poll with 1000ms. Workers park automatically when their turn ends and do not need swarm_wait.", swarmWaitInputSchema)
 ];

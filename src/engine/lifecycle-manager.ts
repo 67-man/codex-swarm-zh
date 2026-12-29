@@ -169,17 +169,38 @@ export class LifecycleManager implements ILifecycleManager {
       await this.directClient.request("turn/steer",{threadId:m.threadId,expectedTurnId:m.activeTurnId,input});
       return {member:name,delivery:"steered"};
     }
-    const out=await this.wakeups.startWorkerTurnWithRecovery({swarm,member:m,input,resumeIfStopped:true}).catch(async err=>{
+    try {
+      const out=await this.wakeups.startWorkerTurnWithRecovery({swarm,member:m,input,resumeIfStopped:true});
+      if("alreadyBusy" in out)throw Error("Worker became busy; no message sent.");
+      const live=this.store.getMemberByInstanceId(swarmId,m.instanceId);
+      if(live?.phase==="RUNNING"&&!live.activeTurnId&&!this.turnDriver.hasTurnCompleted(out.turn.id)){
+        this.emitMemberUpdated(this.store.updateMemberRuntime(swarmId,m.instanceId,{runState:"working",activeTurnId:out.turn.id,idleSinceMs:null}));
+      }
+      return {member:name,delivery:"started"};
+    } catch (err) {
       if(!authException(err))throw err;
       await this.turnDriver.parkForAuth(m);
       throw authError();
-    });
-    if("alreadyBusy" in out)throw Error("Worker became busy; no message sent.");
-    const live=this.store.getMemberByInstanceId(swarmId,m.instanceId);
-    if(live?.phase==="RUNNING"&&!live.activeTurnId&&!this.turnDriver.hasTurnCompleted(out.turn.id)){
-      this.emitMemberUpdated(this.store.updateMemberRuntime(swarmId,m.instanceId,{runState:"working",activeTurnId:out.turn.id,idleSinceMs:null}));
+    } finally {
+      this.wakeups.signal(swarmId);
     }
-    return {member:name,delivery:"started"};
+  }
+
+  public async finishSwarm(room: string, expectedHead: number): Promise<void> {
+    return this.roster.completeSwarm(room, expectedHead);
+  }
+
+  private nextStep(room: string): string {
+    if (this.store.getSwarm(room)?.status !== "ACTIVE") return "历史房间只读。";
+    const workers = this.store.listMembers(room, {includeKilled: false}).filter(m => m.role === "worker");
+    const busy = workers.filter(m => m.runState === "working" || m.activeTurnId || this.wakeups.hasPendingWork(room, m.instanceId));
+    const blocked = workers.filter(m => m.lastErrorCode && !busy.includes(m));
+    const names = (list: MemberRecord[]) => list.map(m => m.logicalName).join("、");
+    const hints: string[] = [];
+    if (blocked.length) hints.push(names(blocked) + " 有错误。保留原线程并检查原因，不要盲目重试。");
+    if (busy.length) hints.push(names(busy) + " 仍在工作或已排队。处理可并行的步骤，再用 swarm_wait 接收结果。");
+    else hints.push("检查回帖、产物和总目标。还有缺口就用 post_message 点名原成员修正、复验，无须等用户催促。已验收则待命，不空转。");
+    return hints.join("");
   }
   public constructor(deps: LifecycleManagerDeps) {
     this.directClient=deps.appServer;
@@ -396,6 +417,7 @@ export class LifecycleManager implements ILifecycleManager {
       case "status": {
         const status=await this.roster.handleStatus(caller);
         for(const m of status.members)m.reported_effort=this.reportedEffort(m.thread_id??null,m.model);
+        if (caller.role === "coordinator" && status.swarm_id) status.next_step = this.nextStep(status.swarm_id);
         result=status;break;
       }
       case "models": result = await this.roster.handleModels(caller, input.all ?? false); break;
@@ -428,7 +450,7 @@ export class LifecycleManager implements ILifecycleManager {
     const kind = inferMessageKind(input.kind, trimmedText);
     let resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: false });
     if (!resolved.swarm || resolved.swarm.status !== "ACTIVE") {
-      if (caller.role === "coordinator" && kind === "contract") {
+      if (!resolved.swarm && caller.role === "coordinator" && kind === "contract" && !caller.swarmId) {
         resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: true });
       } else {
         throw new SwarmError(
@@ -481,30 +503,18 @@ export class LifecycleManager implements ILifecycleManager {
     }
 
     this.store.resolveMonitorAlertsOnPost(swarm.swarmId, resolved.actorInstanceId);
-    if (caller.role === "coordinator" && kind === "done" && recipients.length === 0) {
-      this.store.clearMonitorAlertsForSwarm(swarm.swarmId);
-      await this.roster.completeSwarm(swarm.swarmId);
-    }
-
     this.emitSse({ type: "message_posted", swarmId: swarm.swarmId, message: toWebMessageView(record) });
     const postResult = await this.turnDriver.dispatchToRecipients(swarm, record, recipients, delivery);
+    if (caller.role === "coordinator" && kind === "done") {
+      return {...postResult, next_step: "已登记本次交付，房间保持活动。" + this.nextStep(swarm.swarmId)};
+    }
     if (caller.role === "worker") {
-      const warning =
-        recipients.length === 0 && (kind === "done" || kind === "blocker" || kind === "review")
-          ? "No @mention was included in your post; @coordinator and peers were not woken. Include @coordinator (or the next acting peer) if someone needs to act on this message."
-          : undefined;
       const unreadMentions = this.wakeups.collectUnreadMentionsForWorker(
         swarm.swarmId,
         caller.instanceId,
         record.seq
       );
-      if (unreadMentions.length > 0 || warning) {
-        return {
-          ...postResult,
-          ...(unreadMentions.length > 0 ? { unread_mentions: unreadMentions } : {}),
-          ...(warning ? { warning } : {})
-        };
-      }
+      if (unreadMentions.length) return {...postResult, unread_mentions: unreadMentions};
     }
     return postResult;
   }
@@ -523,7 +533,11 @@ export class LifecycleManager implements ILifecycleManager {
     signal?: AbortSignal
   ): Promise<SwarmWaitOutput> {
     const resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: false });
-    return this.wakeups.wait(caller, input, resolved, onProgress, signal);
+    const output = await this.wakeups.wait(caller, input, resolved, onProgress, signal);
+    if (caller.role === "coordinator" && output.status === "woken" && resolved.swarm) {
+      output.next_step = this.nextStep(resolved.swarm.swarmId);
+    }
+    return output;
   }
 
   public async cleanSwarm(swarmId: string, force = false): Promise<{ deletedThreads: number; swarmId: string }> {
