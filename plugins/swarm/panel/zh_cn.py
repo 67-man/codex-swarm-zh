@@ -283,6 +283,17 @@ def translate(src,file):
       etag:JSON.stringify([state.snap.etag,scope.name,filtered.map(m=>m.name)])}:state.snap;
     $('members').classList.toggle('sw-filtered',!!filtered);
     window.SwarmHive.update(view, $('members'),""")
+        # The header and generated filter buttons must retire the old
+        # instance even when removing a worker did not append a message.
+        src=src.replace("  function ingest(rawSnap) {","""  document.addEventListener('swarm-roster-change',e=>{
+    const next=e.detail;
+    if(state.snap&&next?.swarm===state.snap.swarm&&next.etag!==state.snap.etag)ingest(next);
+  });
+  function ingest(rawSnap) {""")
+        src=src.replace("const posters = [...new Set([...names, ...state.posters, ...state.extraPosters])];",
+            "const posters = names.slice();")
+        src=src.replace("const avatar = window.SwarmHive?.avatarHtml ?", """const avatar = !onRoster && /#[0-9]+$/.test(m.agent)
+          ? '<span class="msg-av" aria-label="已退出">退</span>' : window.SwarmHive?.avatarHtml ?""")
         # The shared orbit renderer owns the graph in this host.
         src=src.replace("function renderGraph() {","function renderGraph() {\n    if (document.getElementById('sw-comb')) return;")
     return src

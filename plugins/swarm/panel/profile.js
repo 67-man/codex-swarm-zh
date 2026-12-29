@@ -266,7 +266,7 @@
           if(result?.removed!==m.instance_id)throw Error("未确认移出结果，请查看最新名单。");
           if(box.open)box.close();
           api.notice("已将 "+m.name+" 移出团队");
-          try{await api.refresh()}catch{api.notice("已移出成员，等待看板更新")}
+          try{await api.refresh(result.board)}catch{api.notice("已移出成员，等待看板更新")}
         }catch(err){
           const reason=String(err.message||err);
           feedback.textContent=reason.includes("TEAM_CHANGED")?"分工已变化，请重新打开成员资料核对。":clip(reason,140);

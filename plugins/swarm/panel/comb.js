@@ -53,12 +53,12 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
  border-radius:6px;color:var(--sc-muted);font-family:inherit;font-weight:500;font-size:11.5px;line-height:1.3;min-width:0}
 #sw-comb .sc-group .sc-label{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #sw-comb .sc-group .sc-label:after{content:" ›";font-size:12px;opacity:.7}
-#sw-comb .sc-group .sc-count{display:flex;align-items:center;justify-content:center;gap:6px;
- color:var(--sc-muted);white-space:nowrap;font-size:11px;font-weight:400}
-#sw-comb .sc-stack{display:flex;align-items:center;isolation:isolate}
-#sw-comb .sc-stack img{width:21px;height:18px;object-fit:contain;image-rendering:pixelated}
-#sw-comb .sc-stack img+img{margin-left:-8px}
-#sw-comb .sc-group.sc-compact{flex-direction:column;gap:5px;border-radius:12px;
+#sw-comb .sc-group .sc-count{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;max-width:100%;
+ color:var(--sc-muted);line-height:13px;white-space:nowrap;font-size:10.5px;font-weight:400}
+#sw-comb .sc-stack{display:flex;align-items:center;justify-content:center;max-width:100%;width:min(70px,100%);isolation:isolate}
+#sw-comb .sc-stack img{width:18px;flex:none;height:15px;object-fit:contain;image-rendering:pixelated}
+#sw-comb .sc-stack img+img{margin-left:clamp(-17.8px,calc((100% - 18px)/max(1,var(--sc-icons) - 1) - 18px),0px)}
+#sw-comb .sc-group.sc-compact{flex-direction:column;gap:2px;border-radius:12px;
  color:var(--sc-fg);font-weight:600;font-size:12.5px}
 #sw-comb .sc-compact .sc-label{max-width:100%}
 #sw-comb .sc-group:is(:hover,:focus-visible){background:color-mix(in srgb,var(--sc-fg) 5%,transparent);color:var(--sc-fg)}
@@ -83,7 +83,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
 #sw-comb .sc-mini .sc-chip{flex-direction:column;height:40px;padding:2px 1px;gap:2px}
 #sw-comb .sc-mini .sc-name{max-width:100%;font-size:11px}
 #sw-comb .sc-mini .sc-label,#sw-comb .sc-mini .sc-count{font-size:10.5px}
-#sw-comb .sc-mini .sc-stack img+img{display:none}
+#sw-comb .sc-mini .sc-stack{max-width:44px}
 #sw-comb .sc-mini .sc-count{gap:2px}
 #sw-comb .sc-scene.sc-dragging .sc-cell:not([aria-pressed=true]) .sc-chip{color:inherit;background:transparent}
 #sw-comb .sc-scene.sc-dragging .sc-group{background:transparent}
@@ -257,17 +257,18 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     node.classList.toggle("sc-compact",compact);
     const active=items.filter(m=>m.state==="working").length;
     const text=items.map(m=>m.name).join("、");
-    node.dataset.inside=pack.inside||0;
+    node.dataset.inside=pack.inside||0;node.dataset.count=items.length;
     node.title=name+" · "+text+(pack.inside?" · 组内 "+pack.inside+" 次往来":"")+"，点击查看组内协作";
     node.setAttribute("aria-label",node.title);
-    const stamp=JSON.stringify([compact,text,active,pack.inside,!!window.SwarmHive?.beeSrc]);
+    const stamp=JSON.stringify([compact,text,active,pack.items.map(m=>m.name),pack.inside,!!window.SwarmHive?.beeSrc]);
     if(entry.stamp!==stamp){
       entry.stamp=stamp;
       node.querySelector(".sc-count")?.remove();
       if(compact){
         const row=el("span","sc-count"),stack=el("span","sc-stack");
-        for(const m of items.slice(0,2))stack.append(bee(m.name));
-        const work=active?active+"/"+items.length+" 在做":items.length+" 人";
+        for(const m of pack.items)stack.append(bee(m.name));
+        stack.style.setProperty("--sc-icons",String(pack.items.length));
+        const work=active?items.length+" 人 · "+active+" 在做":items.length+" 人";
         row.append(stack,el("span","",work));node.append(row);
       }
     }
@@ -465,7 +466,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
   }
   function sync(){
     const d=snapshot;
-    if(!d||!root||!active())return;
+    if(!d||!root)return;
     const members=people(d),groups=d.team?.groups||[],posts=d.posts||[],head=posts.at(-1)?.seq||0;
     const key=JSON.stringify([members.map(m=>[m.instance_id,m.name,m.state,m.current_work,m.last_work]),
       groups,scope.name,d.total,posts.length,head,d.team?.handoffs,d.team?.tasks?.map(j=>[j.id,j.owner,j.seq,j.state,j.sources]),

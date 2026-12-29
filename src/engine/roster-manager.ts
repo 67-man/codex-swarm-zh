@@ -48,7 +48,7 @@ import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
 import { pinnedMessages } from "./board-engine.js";
 import { addresses, memberLabel, nextWorkerName, validateHandle } from "../shared/worker-name.js";
-import {workerCount} from "../shared/worker-count.js";
+import {onRoster,workerCount} from "../shared/worker-count.js";
 import { isTerminalReviewConfirmation } from "./deterministic-monitor.js";
 import type {TeamInput,TeamCoordinator} from "./team-coordinator.js";
 import type { WakeupScheduler } from "./wakeup-scheduler.js";
@@ -205,7 +205,8 @@ export class RosterManager {
   public buildSwarmStatusOutput(swarm: SwarmRecord, includeWakeDetails: boolean, web = false): SwarmStatusOutput {
     const freshSwarm = this.deps.store.getSwarm(swarm.swarmId) ?? swarm;
     const raw=this.deps.store.listMembers(freshSwarm.swarmId, { includeKilled: true });
-    const members=raw.map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
+    const roster=freshSwarm.status==="ACTIVE"?raw.filter(onRoster):raw;
+    const members=roster.map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
     return {
       ...workerCount(raw),
       swarm_id: freshSwarm.swarmId,

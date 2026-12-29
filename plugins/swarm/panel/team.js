@@ -3,16 +3,20 @@
   "use strict";
   function project(d) {
     if (!Array.isArray(d?.members)) return d;
-    const names=new Map(d.members.map(m=>[m.route??m.name,m.handle||(
+    const team=d.team;
+    const current=team?.roster;
+    const inTeam=m=>!current||current.some(x=>x.instance_id&&m.instance_id?x.instance_id===m.instance_id:
+      (x.route??x.name)===(m.route??m.name));
+    const live=d.archived?d.members:d.members.filter(m=>m.status!=="retired"&&m.phase!=="killed"&&inTeam(m));
+    const names=new Map(live.map(m=>[m.route??m.name,m.handle||(
       m.name!=="coordinator" && m.display_name?.toLowerCase()===m.name ? m.display_name : m.name)]));
-    const ids=new Map(d.members.filter(m=>m.instance_id).map(m=>[m.instance_id,m.route??m.name]));
+    const ids=new Map(live.filter(m=>m.instance_id).map(m=>[m.instance_id,m.route??m.name]));
     const route=id=>ids.get(id)??id;
     const view=n=>names.get(n)??n;
     const person=m=>({...m,route:m.route??m.name,name:view(m.route??m.name),display_name:view(m.route??m.name)});
-    const team=d.team;
     // Pins survive renames and name reuse. Re-project cached posts from
     // the original instance ids instead of assigning old traffic to a new bee.
-    return {...d,members:d.members.map(person),posts:(d.posts??[]).map(p=>{
+    return {...d,members:live.map(person),member_count:live.length,posts:(d.posts??[]).map(p=>{
       const sender=p.sender_id?route(p.sender_id):p.sourceName??p.sender;
       const targets=p.target_ids?.map(route)??p.targets??p.to??[];
       const direct=p.direct_ids?.map(route)??p.directRoutes??p.direct;
@@ -167,8 +171,8 @@
     const people=disabled&&team&&d.members?.length?window.SwarmProfile.people(d):team?.roster??members.map(m=>({...m,instance_id:m.agent_id||m.name,state:m.status==="active"?"working":m.status}));
     // This is a room-wide, passive warning. Filtering or folding the roster
     // never changes the count, posts a message, or starts an extra turn.
-    const workerCount=d.worker_count??people.filter(m=>m.name!=="coordinator"&&m.status!=="retired").length;
-    const warning=disabled||d.empty?"":d.warning??(workerCount>3?"已有 "+workerCount+" 名 worker，并行工作可能加快额度消耗。":"");
+    const workerCount=people.filter(m=>m.name!=="coordinator"&&m.status!=="retired").length;
+    const warning=disabled||d.empty||workerCount<=3?"":"已有 "+workerCount+" 名 worker，并行工作可能加快额度消耗。";
     const mark=JSON.stringify([d.room,disabled,d.empty,warning,d.title,d.profile_editor,team?.team_name,team?.group_label,team?.revision,team?.paused,team?.groups,people,
       members.map(m=>[m.name,m.effort,m.reported_effort,m.model]),folded,selected,detail,status,!!window.SwarmHive?.beeSrc]);
     if(previous===mark)return;
@@ -219,7 +223,7 @@
       top.append(pen);
     }
     if(team)window.SwarmScope.mount(top);
-    const summary=[visible.length+" 人",!disabled&&running&&running+" 在做",
+    const summary=[(chosen?visible.length+"/"+people.length:visible.length)+" 人",!disabled&&running&&running+" 在做",
       !disabled&&queued&&queued+" 项待办"].filter(Boolean).join(" · ");
     const counts=el("span","tm-summary",(disabled?"历史 · ":team?.paused?"已暂停 · ":"")+summary);
     counts.title=counts.textContent;top.append(counts);

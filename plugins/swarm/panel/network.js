@@ -121,12 +121,18 @@
         pile.rows.push(faces.length);faces.push(row);
       }
     }
-    if(leadNode)pack("",[leadNode]);
+    // One team spanning a single group should never fold into one bee.
+    // Show the full orbit and keep its shared label next to the lead.
+    const full=!selected&&groups.length===1&&workers.length>2&&workers.every(m=>groups[0].members.includes(m.name));
+    if(leadNode){
+      pack("",[leadNode]);
+      if(full){packs[0].name=groups[0].name;packs[0].all=workers;packs[0].id="g:"+groups[0].name}
+    }
     const unassigned=new Set(workers);
-    if(!selected)for(const g of groups){
+    if(!selected&&!full)for(const g of groups){
       const all=workers.filter(m=>g.members.includes(m.name));
       const items=all.filter(m=>unassigned.delete(m));
-      pack(g.name,items,items.length!==all.length||all.length>2||all.length>1&&workers.length>5,all);
+      pack(g.name,items,items.length!==all.length||all.length>2||all.length>1&&workers.length>6,all);
     }
     for(const m of unassigned)pack("",[m]);
     return {packs,faces,index};

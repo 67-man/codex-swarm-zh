@@ -12,9 +12,15 @@ export const workerPolicy=Object.freeze({
   worker_warning_above:WORKER_WARNING_THRESHOLD
 });
 
+// Live lists, team summaries and the concurrency warning share this predicate.
+// Historical authors still resolve by instance id in the board transcript.
+export function onRoster(m:Pick<MemberRecord,"phase"|"isCurrentAlias">){
+  return m.phase==="RUNNING"&&m.isCurrentAlias;
+}
+
 export function workerCount(roster:ReadonlyArray<Pick<MemberRecord,"role"|"phase"|"isCurrentAlias">>,joining=0):
   typeof workerPolicy & {worker_count:number;warning?:string} {
-  const worker_count=roster.filter(m=>m.role==="worker"&&m.phase==="RUNNING"&&m.isCurrentAlias).length+joining;
+  const worker_count=roster.filter(m=>m.role==="worker"&&onRoster(m)).length+joining;
   if(worker_count<=WORKER_WARNING_THRESHOLD)return {...workerPolicy,worker_count};
   const warning=(joining?"加入后将有 ":"已有 ")+worker_count+" 名 worker，并行工作可能加快额度消耗。";
   return {...workerPolicy,worker_count,warning};

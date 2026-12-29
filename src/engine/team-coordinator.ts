@@ -4,6 +4,7 @@ import type {MemberRecord, SwarmRecord} from "../shared/contracts.js";
 import type {TeamState, TeamJob} from "../shared/team.js";
 import type {SwarmStore} from "../store/swarm-store.js";
 import type {WakeupScheduler} from "./wakeup-scheduler.js";
+import {onRoster} from "../shared/worker-count.js";
 import {authBlocked} from "../shared/worker-auth.js";
 import {handlePattern,memberLabel,matchesMember} from "../shared/worker-name.js";
 
@@ -127,14 +128,15 @@ export class TeamCoordinator {
   }
 
   describe(room:SwarmRecord, state:TeamState, roster:MemberRecord[]) {
-    const live=roster.filter(m=>m.phase==="RUNNING"&&m.isCurrentAlias);
+    const live=roster.filter(onRoster);
     const alias=(id:string)=>live.find(m=>m.instanceId===id)?.logicalName ?? id;
     const pending=state.jobs.filter(j=>!terminal(j));
     return {
       enabled:!state.closedAt, paused:state.paused, revision:state.revision, started_at_ms:state.startedAt,
       team_name:state.teamName,group_label:state.groupLabel||"",
       completed:state.completed, closed_at_ms:state.closedAt,
-      groups:state.groups.map(g=>({name:g.name,members:g.members.map(alias)})),
+      groups:state.groups.map(g=>({name:g.name,members:g.members
+        .filter(id=>room.status!=="ACTIVE"||live.some(m=>m.instanceId===id)).map(alias)})).filter(g=>g.members.length),
       roster:live.map(m=>{
         const id=m.instanceId;
         const current=pending.find(j=>j.owner===id && j.state==="running");

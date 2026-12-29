@@ -832,7 +832,7 @@ test("one exact target can leave through the team tool, legacy kill and profile 
  const done=await rpc("team_mode",{action:"remove",room:sid,revision:last.team.revision,member:"member3"});
  assert.equal(done.worker_count,0);assert.equal(done.enabled,true);assert.equal(done.room,sid);
  assert.equal(store.getSwarm(sid).status,"ACTIVE");assert.equal(history().length,before);
- assert.equal((await read()).members.filter(m=>m.status==="retired").length,3);
+ assert.deepEqual((await read()).members.map(m=>m.name),["coordinator"]);
 });
 test("interrupt exactly one active turn, hold dependents for review and let the peer finish normally",async t=>{
  const {runner,rpc,get,team,history,finish,mock,act,postResult}=await boardTeam(t);
@@ -868,4 +868,36 @@ test("unconfirmed interruption, stale instance and foreign room cannot drop a me
  await assert.rejects(rpc("remove_member",{room:"77777777-3333-4444-bbbb-222222222221",instance_id:"member1#1",revision:rev}));
  assert.equal(team().roster.length,4);assert.equal(team().revision,rev);
  assert.equal(get(1).phase,"RUNNING");
+});
+
+test("seven to six without a new post keeps every live list and header consistent",async t=>{
+ const {panel,runner,rpc,read,act,get,history,team,store}=await boardTeam(t,6);
+ await act("organize",{groups:[{name:"执行",members:team().roster.slice(1).map(m=>m.name)}]});
+ const check=async count=>{
+   const snapshot=await rpc("team_board",{view:"network"});
+   const poll=await rpc("view_state",{room:sid,after:snapshot.total,mode:"fullscreen"});
+   const mode=await rpc("team_mode",{action:"status"});
+   const status=await runner.handleSwarmTool(panel.caller(),{action:"status"});
+   const status2=await runner.handleReadBoard(panel.caller(),{status:true});
+   const names=mode.roster.map(m=>m.instance_id);
+   assert.equal(names.length,count);assert.equal(mode.member_count,count);
+   for(const out of [snapshot,poll,mode,status,status2]){
+     assert.equal(out.worker_count,count-1);
+     assert.deepEqual((out.members||out.roster).map(m=>m.instance_id),names);
+     if(out.team)assert.deepEqual(out.team.roster.map(m=>m.instance_id),names);
+     assert(out.warning.includes((count-1)+" 名 worker"));
+   }
+   assert.equal(status.channels.find(c=>c.name==="main").subscriber_count,count);
+   assert.equal(snapshot.member_count,count);assert.equal(poll.posts.length,0);
+   return snapshot;
+ };
+ const before=await check(7);
+ const removed=await rpc("remove_member",{room:sid,revision:before.team.revision,instance_id:get(4).instanceId});
+ assert.equal(removed.board.member_count,6);
+ const after=await check(6);
+ assert.equal(before.total,after.total);assert.equal(after.posts.length,history().length);
+ assert.deepEqual(before.posts.map(p=>p.body),after.posts.map(p=>p.body));
+ assert.equal(after.team.groups[0].members.length,5);
+ assert.equal(store.listMembers(sid).length,7,"historical identity is retained");
+ assert(!after.members.some(m=>m.instance_id===get(4).instanceId));
 });

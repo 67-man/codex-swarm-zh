@@ -12,9 +12,9 @@ import type {LifecycleManager} from "./engine/lifecycle-manager.js";
 import {canonicalizePath} from "./shared/paths.js";
 import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engine/team-coordinator.js";
 import {memberLabel,matchesMember} from "./shared/worker-name.js";
-import {workerCount,workerPolicy} from "./shared/worker-count.js";
+import {onRoster,workerCount,workerPolicy} from "./shared/worker-count.js";
 const teamBoardInput=z.strictObject({view:z.literal("network").optional()});
-const uri="ui://swarm-zh/v0.2.0-beta.8/board.html",mimeType="text/html;profile=mcp-app";
+const uri="ui://swarm-zh/v0.2.0-beta.9/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
@@ -100,7 +100,7 @@ export class NativePanel{
  private summary(id:string) {
    const room=this.store.getSwarm(id)!;
    const team=this.lifecycle.teams.describeRoom(id);
-   return {room:id,head_seq:room.headSeq,project:room.cwd,title:room.title,...team,
+   return {room:id,head_seq:room.headSeq,project:room.cwd,title:room.title,member_count:team?.roster.length,...team,
      ...workerCount(this.store.listMembers(id,{includeKilled:false})),
      next_step:team?.closed_at_ms?"已关闭，保留历史。":this.lifecycle.nextStep(id)};
  }
@@ -120,7 +120,10 @@ export class NativePanel{
    const team=this.lifecycle.teams.describeRoom(id);
    const info=new Map(team?.roster.map(m=>[m.instance_id,m]));
    const names=new Map(raw.map(m=>[m.instanceId,m.isCurrentAlias?m.logicalName:m.instanceId]));
-   const members=raw.map(m=>{
+   // Keep the full lookup for historical posts. The presentation list only
+   // contains the same current instances used by status and team_mode.
+   const roster=r.status==="ACTIVE"?raw.filter(onRoster):raw;
+   const members=roster.map(m=>{
      const initial=m.role==="worker"?this.store.initialBrief(id,m.instanceId):null;
      const review=m.logicalName.startsWith("verifier")||initial?.startsWith("@"+m.logicalName+" "+policy+"\n"+reviewPolicy+"\n[任务]\n");
      const fallback=initial?visibleBrief(initial).replace(/^@[a-z0-9_-]+ /i,"").slice(0,320):undefined;
@@ -147,7 +150,7 @@ export class NativePanel{
        return target&&matchesMember(target,x.mentionToken.slice(1))?[x.targetInstanceId]:[];
      }),
      to:p.mentions.flatMap(x=>names.get(x.targetInstanceId)??[])}));
-   return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,posts,team,...workerCount(raw),profile_editor:true,archived:id!==this.active||r.status!=="ACTIVE"};
+   return {room:id,title:r.title,project:r.cwd,after,total:r.headSeq,members,member_count:members.length,posts,team,...workerCount(raw),profile_editor:true,archived:id!==this.active||r.status!=="ACTIVE"};
  }
  private requireLivePanel(id:string){
    const v=this.viewed.get(id),r=this.store.getSwarm(id);
@@ -168,7 +171,8 @@ export class NativePanel{
    if(name==="remove_member"){
      const p=removeMember.parse(raw);this.requireLivePanel(p.room);
      const next=await this.lifecycle.changeTeam(p.room,{...p,action:"remove"});
-     return result({removed:p.instance_id,revision:next.revision,workspace_removed:false});
+     return result({removed:p.instance_id,revision:next.revision,workspace_removed:false,
+       board:this.snapshot(p.room,this.store.getSwarm(p.room)!.headSeq)});
    }
    if(name==="edit_team"){
      const p=editTeam.parse(raw);this.requireLivePanel(p.room);

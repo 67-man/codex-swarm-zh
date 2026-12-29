@@ -51,7 +51,7 @@
       let okay=true;
       for(let i=0;i<256;i++){
         const a=sample(i/256),b=sample(i/256+1/max(n,1));
-        if((abs(a.x)<w+5&&abs(a.y)*squeeze<(block+h)/2+6)||
+        if((abs(a.x)<w+5&&abs(a.y)*squeeze<(block+h)/2+(packs[0].name?28:6))||
            (n>1&&abs(a.x-b.x)<w+5&&abs(a.y-b.y)*squeeze<block+6)){okay=false;break}
       }
       if(okay)break;
@@ -69,7 +69,7 @@
       const z=sin(tilt)*p.y/g.ry;
       const x=cx+p.x,y=cy+p.y*cos(tilt);
       const scale=i?.952+.086*z:1;
-      const top=y-blocks[i]/2;
+      const top=y-blocks[i]/2-(!i&&pile.name?11:0);
       if(pile.name&&!pile.compact){
         headers[i]={x,y:top+10,w,h:20,z,scale};
         obstacles.push(headers[i]);

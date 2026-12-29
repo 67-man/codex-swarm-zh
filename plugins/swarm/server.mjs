@@ -11499,7 +11499,7 @@ function deriveOwnedWritableRoots(workspacePath, ownedPaths) {
 // src/shared/constants.ts
 import os2 from "node:os";
 import path4 from "node:path";
-var CODEX_SWARM_VERSION = "0.2.0-beta.8";
+var CODEX_SWARM_VERSION = "0.2.0-beta.9";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -11588,6 +11588,23 @@ function getSwarmPaths(homeDir = resolveSwarmHome()) {
     worktreesDir: path4.join(homeDir, "worktrees"),
     clonesDir: path4.join(homeDir, "clones")
   };
+}
+
+// src/shared/worker-count.ts
+var WORKER_WARNING_THRESHOLD = 3;
+var workerPolicy = Object.freeze({
+  runtime_version: CODEX_SWARM_VERSION,
+  worker_limit: null,
+  worker_warning_above: WORKER_WARNING_THRESHOLD
+});
+function onRoster(m) {
+  return m.phase === "RUNNING" && m.isCurrentAlias;
+}
+function workerCount(roster, joining = 0) {
+  const worker_count = roster.filter((m) => m.role === "worker" && onRoster(m)).length + joining;
+  if (worker_count <= WORKER_WARNING_THRESHOLD) return { ...workerPolicy, worker_count };
+  const warning = (joining ? "加入后将有 " : "已有 ") + worker_count + " 名 worker，并行工作可能加快额度消耗。";
+  return { ...workerPolicy, worker_count, warning };
 }
 
 // src/shared/worker-name.ts
@@ -11778,7 +11795,7 @@ var TeamCoordinator = class {
     });
   }
   describe(room2, state2, roster) {
-    const live = roster.filter((m) => m.phase === "RUNNING" && m.isCurrentAlias);
+    const live = roster.filter(onRoster);
     const alias = (id) => live.find((m) => m.instanceId === id)?.logicalName ?? id;
     const pending = state2.jobs.filter((j) => !terminal(j));
     return {
@@ -11790,7 +11807,7 @@ var TeamCoordinator = class {
       group_label: state2.groupLabel || "",
       completed: state2.completed,
       closed_at_ms: state2.closedAt,
-      groups: state2.groups.map((g) => ({ name: g.name, members: g.members.map(alias) })),
+      groups: state2.groups.map((g) => ({ name: g.name, members: g.members.filter((id) => room2.status !== "ACTIVE" || live.some((m) => m.instanceId === id)).map(alias) })).filter((g) => g.members.length),
       roster: live.map((m) => {
         const id = m.instanceId;
         const current = pending.find((j) => j.owner === id && j.state === "running");
@@ -12084,23 +12101,9 @@ var TeamCoordinator = class {
   }
 };
 
-// src/shared/worker-count.ts
-var WORKER_WARNING_THRESHOLD = 3;
-var workerPolicy = Object.freeze({
-  runtime_version: CODEX_SWARM_VERSION,
-  worker_limit: null,
-  worker_warning_above: WORKER_WARNING_THRESHOLD
-});
-function workerCount(roster, joining = 0) {
-  const worker_count = roster.filter((m) => m.role === "worker" && m.phase === "RUNNING" && m.isCurrentAlias).length + joining;
-  if (worker_count <= WORKER_WARNING_THRESHOLD) return { ...workerPolicy, worker_count };
-  const warning = (joining ? "加入后将有 " : "已有 ") + worker_count + " 名 worker，并行工作可能加快额度消耗。";
-  return { ...workerPolicy, worker_count, warning };
-}
-
 // src/native-panel.ts
 var teamBoardInput = external_exports.strictObject({ view: external_exports.literal("network").optional() });
-var uri = "ui://swarm-zh/v0.2.0-beta.8/board.html";
+var uri = "ui://swarm-zh/v0.2.0-beta.9/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var teamUri = uri.replace("/board.html", "/team.html");
@@ -12236,6 +12239,7 @@ var NativePanel = class {
       head_seq: room2.headSeq,
       project: room2.cwd,
       title: room2.title,
+      member_count: team?.roster.length,
       ...team,
       ...workerCount(this.store.listMembers(id, { includeKilled: false })),
       next_step: team?.closed_at_ms ? "已关闭，保留历史。" : this.lifecycle.nextStep(id)
@@ -12260,7 +12264,8 @@ var NativePanel = class {
     const team = this.lifecycle.teams.describeRoom(id);
     const info = new Map(team?.roster.map((m) => [m.instance_id, m]));
     const names = new Map(raw.map((m) => [m.instanceId, m.isCurrentAlias ? m.logicalName : m.instanceId]));
-    const members = raw.map((m) => {
+    const roster = r.status === "ACTIVE" ? raw.filter(onRoster) : raw;
+    const members = roster.map((m) => {
       const initial = m.role === "worker" ? this.store.initialBrief(id, m.instanceId) : null;
       const review = m.logicalName.startsWith("verifier") || initial?.startsWith("@" + m.logicalName + " " + policy + "\n" + reviewPolicy + "\n[任务]\n");
       const fallback = initial ? visibleBrief(initial).replace(/^@[a-z0-9_-]+ /i, "").slice(0, 320) : void 0;
@@ -12305,7 +12310,7 @@ var NativePanel = class {
       }),
       to: p.mentions.flatMap((x) => names.get(x.targetInstanceId) ?? [])
     }));
-    return { room: id, title: r.title, project: r.cwd, after, total: r.headSeq, members, posts, team, ...workerCount(raw), profile_editor: true, archived: id !== this.active || r.status !== "ACTIVE" };
+    return { room: id, title: r.title, project: r.cwd, after, total: r.headSeq, members, member_count: members.length, posts, team, ...workerCount(raw), profile_editor: true, archived: id !== this.active || r.status !== "ACTIVE" };
   }
   requireLivePanel(id) {
     const v = this.viewed.get(id), r = this.store.getSwarm(id);
@@ -12326,7 +12331,12 @@ var NativePanel = class {
       const p = removeMember.parse(raw);
       this.requireLivePanel(p.room);
       const next = await this.lifecycle.changeTeam(p.room, { ...p, action: "remove" });
-      return result({ removed: p.instance_id, revision: next.revision, workspace_removed: false });
+      return result({
+        removed: p.instance_id,
+        revision: next.revision,
+        workspace_removed: false,
+        board: this.snapshot(p.room, this.store.getSwarm(p.room).headSeq)
+      });
     }
     if (name2 === "edit_team") {
       const p = editTeam.parse(raw);
@@ -16332,7 +16342,8 @@ var RosterManager = class {
   buildSwarmStatusOutput(swarm, includeWakeDetails, web = false) {
     const freshSwarm = this.deps.store.getSwarm(swarm.swarmId) ?? swarm;
     const raw = this.deps.store.listMembers(freshSwarm.swarmId, { includeKilled: true });
-    const members = raw.map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
+    const roster = freshSwarm.status === "ACTIVE" ? raw.filter(onRoster) : raw;
+    const members = roster.map((m) => this.toMemberStatusView(m, includeWakeDetails, web));
     return {
       ...workerCount(raw),
       swarm_id: freshSwarm.swarmId,
