@@ -31,7 +31,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 self.server.children.append(tags[-1])
                 if len(self.server.children)>=self.server.goal:self.server.ready.set()
             if not self.server.release.wait(22):self.server.timeout_seen=True
-            out=[reply("[swarm:"+tags[-1]+"] done local evidence")]
+            answer="[swarm:"+tags[-1]+"] done local evidence"
+            action=str(assignments[-1])
+            if "Check the source excerpt." in action:
+                assert "来源定位" in action and "支持范围" in action
+                answer+="\n交付 "+json.dumps(dict(artifact="Example 2",result="pass",checks={"来源定位":"para 8","支持范围":"n=33"}),ensure_ascii=False)
+            elif "Write the note using the checked sources." in action:
+                assert "段落定位" in action and "校对结果" in action and "Example 2" in action
+                answer+="\n交付 "+json.dumps(dict(artifact="Note v3",result="pass",checks={"段落定位":"intro","校对结果":"n=33 confirmed"}),ensure_ascii=False)
+            out=[reply(answer)]
         else:
             with self.server.lock:
                 actions=self.server.actions
@@ -197,8 +205,8 @@ trust_level = 'trusted'
             # No UI heartbeats, native_sync, or status poll while the two steps execute.
             until(rootIdle,lambda t:t['turns'][-1]['status']=='completed')
             queue=tool('team_mode',room=room,revision=changed['revision'],action='assign',user_requested=True,
-                tasks=[dict(member=person['name'],text="Check the result."),
-                       dict(member=person['name'],text="Integrate the prior receipt.",after=[1])])
+                tasks=[dict(member=person['name'],text="Check the source excerpt.",unit=dict(area='research',target='source report')),
+                       dict(member=person['name'],text="Write the note using the checked sources.",unit=dict(area='document',target='review note'),after=[1])])
             step=queue['native_actions']
             cursor=queue['head_seq']
             for i in range(2):
@@ -223,7 +231,10 @@ trust_level = 'trusted'
                       expected_head_seq=cursor,outcome="complete",evidence="Verified all tasks and handoffs")
             assert last['enabled'] and last['coordination']['stage']=='complete'
             assert last['roster'][1]['thread_id']==person['thread_id'] and not api.errors
-            print("PASS hidden-board native progress, two consecutive receipts, public evidence, same thread, goal checkpoint")
+            records=tool('team_mode',action="handover",room=room)
+            assert [r['receipt']['artifact'] for r in records['history']]==['Note v3','Example 2']
+            assert [r['unit']['area'] for r in records['history']]==['document','research']
+            print("PASS hidden-board native progress, research-to-document evidence handoff, same thread, goal checkpoint")
         finally:
             api.release.set();proc.stdin.close()
             try:proc.wait(12)

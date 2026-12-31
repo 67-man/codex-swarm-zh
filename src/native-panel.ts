@@ -8,6 +8,8 @@ import {loadPanel} from "./panel-resource.js";
 import {z} from "zod/v4";
 import {modeOf,workerMode,type WorkerMode} from "./shared/team.js";
 import {CoordinatorTurn,guidance,type HostMeta} from "./engine/coordination.js";
+import {briefPatch,guide,guides,updateBrief,type BriefPatch} from "./shared/work.js";
+import {handover} from "./engine/work-coordination.js";
 import {parseSwarmToolInput} from "./mcp/tool-schemas.js";
 import {effortLevels} from "./shared/effort.js";
 import type {SwarmStore} from "./store/swarm-store.js";
@@ -17,7 +19,7 @@ import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engin
 import {memberLabel,matchesMember} from "./shared/worker-name.js";
 import {onRoster,workerCount,workerPolicy} from "./shared/worker-count.js";
 const teamBoardInput=z.strictObject({view:z.literal("network").optional()});
-const uri="ui://swarm-zh/v0.2.0-beta.13/board.html",mimeType="text/html;profile=mcp-app";
+const uri="ui://swarm-zh/v0.2.0-beta.14/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
@@ -25,6 +27,7 @@ const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/output
 const room=z.string().regex(/^[0-9a-f-]{36}$/);
 const open=z.strictObject({project:z.string().min(1),title:z.string().min(1).max(240).optional(),room:room.optional(),model:z.string().min(1).max(128).optional(),coordinator_effort:z.enum(effortLevels).optional().describe("当前主会话实际档位；未确认时省略。新建同模型成员默认继承。"),
   user_requested:z.literal(true).optional().describe("仅在用户明确要求启用蜂群时填 true。查看已有房间不传。"),
+  brief:briefPatch.optional().describe("新团队的共享任务书，提供 goal、criteria、areas 和必要的 rules。"),
   worker_mode:workerMode.optional().describe("仅新建时可选。默认 native 原生子智能体，用户选择独立线程时传 independent。已有房间按看板选择。"),
   team_name:teamName.optional().describe("新建必填。主 Agent 根据任务现场创作一个新颖的英文队名，不套用固定词库。尊重用户指定的中英文名。"),
   group_label:groupLabel.optional().describe("主 Agent 结合任务决定分类称呼。部门名称在 add 时逐人填 group。"),
@@ -37,9 +40,10 @@ function requireRequest(requested:unknown){
 const switchMode=z.strictObject({room:room.optional(),revision:z.number().int().positive().optional(),worker_mode:workerMode});
 const syncNative=z.strictObject({room,revision:z.number().int().positive().optional(),
   cancel_unstarted:z.array(z.string().regex(/^[a-z0-9_]+$/)).min(1).optional().describe("仅在核实 spawn_agent 未启动后清理未加入的 task_name，须传最新 revision。不停止真实成员。")});
-function newIdentity(input:{team_name?:string;group_label?:string;worker_mode?:WorkerMode},preferred:WorkerMode){
+function newIdentity(input:{team_name?:string;group_label?:string;worker_mode?:WorkerMode;brief?:BriefPatch},preferred:WorkerMode){
   if(!input.team_name)throw Error("TEAM_NAME_REQUIRED: 主 Agent 请现场取一个队名填入 team_name，不要向用户索要名字。");
-  return {name:input.team_name,groupLabel:input.group_label,workerMode:input.worker_mode??preferred};
+  return {name:input.team_name,groupLabel:input.group_label,workerMode:input.worker_mode??preferred,
+    brief:input.brief?updateBrief(undefined,input.brief):undefined};
 }
 // Existing heartbeat only. No member names, contents or per-frame messages.
 const graphMotion=z.strictObject({state:z.enum(["flowing","reduced","hidden","archive","empty"]),
@@ -80,11 +84,11 @@ const tools=[
   annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"team_board",title:"蜂群 · 团队看板",description:"打开本对话的团队侧栏。要直接看关系图时传 view=network。无需 room，不创建或派发成员。",
   inputSchema:schema(teamBoardInput),annotations:{readOnlyHint:true,openWorldHint:false},_meta:teamMeta},
- {name:"team_mode",title:"持续团队",description:"仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
+ {name:"team_mode",title:"持续团队",description:"仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。guide 查领域工作指南，brief 更新共享任务书，assign 可用 unit 标记对象、部分与验收方式。handover 只读核对原人、任务依赖和分领域成果记录，绝不自动恢复。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"finish_swarm",description:"仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。",inputSchema:schema(finish),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
  {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
- {name:"open_board",description:"仅用户明确要求开启蜂群才可新建。新团队默认原生子智能体。新建须传 user_requested=true、主 Agent 即兴创作的 team_name、绝对项目路径、目标标题和实际模型。只看已有房间传 project 和 room。",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
+ {name:"open_board",description:"仅用户明确要求开启蜂群才可新建。新团队默认原生子智能体。新建须传 user_requested=true、主 Agent 即兴创作的 team_name、绝对项目路径、目标标题和实际模型。有工作目标时用 brief 提供领域、目标和验收条件。只看已有房间传 project 和 room。",inputSchema:schema(open),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:meta},
  {name:"view_state",description:"Embedded board synchronization only.",inputSchema:schema(state),annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"panel_status",description:"核对已加载的蜂群版本、人数规则、当前房间及内嵌看板握手。",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}}
 ];
@@ -301,6 +305,8 @@ export class NativePanel{
    }
    if(name==="team_mode"){
      const args=teamInput.parse(raw);
+     if(args.action==="guide")return result({areas:args.area?[guide(args.area)]:guides,custom:true,
+       note:"按实际成果选领域或自定义。unit.fields 可替换证据要求。不会创建团队或调用外部软件。"});
      if(args.action==="status"){
        const bound=this.thread?this.store.teamForThread(this.thread):null;
        if(!bound)return result({...workerPolicy,enabled:false,room:this.active||null,has_thread:!!this.thread,worker_mode:this.thread?this.store.workerPreference(this.thread):undefined});
@@ -313,8 +319,13 @@ export class NativePanel{
      }
      if(!this.thread || !this.active || args.room!==this.active || this.lastRoom!==this.active)
        throw Error("TEAM_SCOPE: 只能管理当前对话的活动房间。");
+     if(args.action==="handover"){
+       const t=this.store.teamState(this.active);
+       if(!t||!this.store.ownsTeam(this.active,this.bridge))throw Error("TEAM_SCOPE");
+       return result({room:this.active,...handover(t,this.store.listMembers(this.active),this.store.getSwarm(this.active)!.headSeq,args.offset)});
+     }
      if(args.action==="enable" || args.action==="resume" || args.action==="assign" ||
-        (args.action==="resolve"&&args.outcome==="retry"))requireRequest(args.user_requested);
+        args.action==="brief"||(args.action==="resolve"&&args.outcome==="retry"))requireRequest(args.user_requested);
      if(args.action==="checkpoint"&&args.outcome==="complete"&&this.nativeIssue)
        throw Error("NATIVE_SYNC: 请先核对原生成员状态。");
      if(args.action==="enable"){
@@ -354,6 +365,7 @@ export class NativePanel{
      if(a.team_mode && id && id!==this.active)throw Error("TEAM_SCOPE: 历史房间不可直接启用团队模式。");
      // Validate all creation-only fields before creating even an empty room.
      const identity=startTeam&&(!id||!this.store.teamState(id))?newIdentity(a,this.store.workerPreference(this.thread!)):undefined;
+     if(a.brief&&!identity)throw Error("WORK_BRIEF: 原团队用 team_mode 的 brief 更新任务书。");
      if(!id){
        if(!a.title||!a.model)throw Error("Provide title and current model.");
        const existing=this.active?this.store.getSwarm(this.active):null;

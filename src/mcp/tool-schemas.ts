@@ -78,6 +78,7 @@ const swarmPlanSchema = z
   })
   .strict();
 
+import {workUnit,nextWork} from "../shared/work.js";
 const swarmAddMemberSchema = z
   .object({
     name: z.string().trim().min(1).max(24).describe("必填。主 Agent 每次即兴取不同的自然英文人名，避免套用固定名单或编号。用户指定中英文名优先。不带 @。"),
@@ -85,7 +86,8 @@ const swarmAddMemberSchema = z
     verifier: z.boolean().optional().describe("独立复核员设为 true，强制只读。无需用职能给成员命名。"),
     brief: z.string().min(1).describe("首轮任务、范围和验收标准。"),
     summary:z.string().trim().min(1).max(32).optional().describe("名字下的工作短句。"),
-    next_steps:z.array(z.strictObject({summary:z.string().trim().min(1).max(32),text:z.string().trim().min(1).max(6000)})).max(8).optional()
+    unit:workUnit.optional().describe("按成果指定领域、对象和独立部分。工作领域与部门相互独立。"),
+    next_steps:z.array(nextWork).max(8).optional()
       .describe("主动规划同一成员接着处理的具体步骤，依次交付。跨成员依赖用 team_mode assign。省略时首次交付后补一次证据复核；用户只要一轮或另有完整队列时传空数组。"),
     fork: z.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
     workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
@@ -248,7 +250,7 @@ const WORKER_SWARM_TOOL_DESCRIPTION =
   "Only action='status' is available to workers. Use post_message to collaborate with existing peers. Do not spawn helpers.";
 
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
-  defineTool("swarm", "仅限用户明确启用蜂群的当前目标。禁止因工作复杂、并行或有旧房间自行开启。用 status 查现有团队、title 设分工、add 时传 user_requested=true，由主 Agent 为每人即兴取名并决定所属部门，填 name、group 和 next_steps。原生模式 add 返回 awaiting_native_spawn，并未启动。由主会话逐项执行 native_actions 中的 spawn_agent，再用 native_sync 核实；后续执行 followup_task。禁止降级或重复创建。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
+  defineTool("swarm", "仅限用户明确启用蜂群的当前目标。禁止因工作复杂、并行或有旧房间自行开启。用 status 查现有团队、title 设分工、add 时传 user_requested=true，由主 Agent 为每人即兴取名并决定所属部门，填 name、group 和 next_steps。有明确成果时加 unit，按实际交付物选择领域并提交检查依据。原生模式 add 返回 awaiting_native_spawn，并未启动。由主会话逐项执行 native_actions 中的 spawn_agent，再用 native_sync 核实；后续执行 followup_task。禁止降级或重复创建。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
   defineTool("post_message", "仅在已明确授权的蜂群任务内向共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "仅用于已明确开启的目标。主会话派工后持续用 progress 等最早交付，支持原生和独立成员，收起看板也能同步。since 用实际已读序号。按 coordination 核对交付，有缺口立刻对原人 assign，执行尚未交接的 native_actions。lease_renew_needed 只表示等待到期，仍在工作就继续等。不要短轮询。", swarmWaitInputSchema)

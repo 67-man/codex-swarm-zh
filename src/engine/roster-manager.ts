@@ -49,6 +49,8 @@ import { pinnedMessages } from "./board-engine.js";
 import { addresses, memberLabel, validateHandle } from "../shared/worker-name.js";
 import {groupName} from "../shared/team.js";
 import {onRoster,workerCount} from "../shared/worker-count.js";
+import { initialCheck } from "./work-coordination.js";
+import { instruction,baseVersion,type WorkUnit,type NextWork } from "../shared/work.js";
 import { isTerminalReviewConfirmation } from "./deterministic-monitor.js";
 import type {TeamInput,TeamCoordinator} from "./team-coordinator.js";
 import type { WakeupScheduler } from "./wakeup-scheduler.js";
@@ -678,7 +680,8 @@ export class RosterManager {
       displayName?:string;
       group:string|null;
       summary?:string;
-      nextSteps?:Array<{summary:string;text:string}>;
+      unit?:WorkUnit;
+      nextSteps?:NextWork[];
       verifier?: boolean;
       briefText: string;
       forkSource?: string;
@@ -714,7 +717,7 @@ export class RosterManager {
       return {
         logicalName:/^\p{Script=Han}/u.test(logicalName)?"":logicalName,
         displayName:/^\p{Script=Han}/u.test(logicalName)||chosen!==logicalName?chosen:undefined,group,
-        verifier:m.verifier,summary:m.summary,nextSteps:m.next_steps,
+        verifier:m.verifier,summary:m.summary,unit:m.unit,nextSteps:m.next_steps,
         briefText,
         forkSource: m.fork?.trim() || undefined,
         workspaceMode: m.workspace,
@@ -749,6 +752,7 @@ export class RosterManager {
         if(key&&allExistingMembers.some(m=>m.logicalName!==key&&addresses(m).includes(key)))
           throw new SwarmError("NAME_ALREADY_ACTIVE","当前名称或曾用名已被占用。");
       }
+      initialCheck(this.deps.store.teamState(swarm.swarmId),specs);
       const groups=new Set(this.deps.store.teamState(swarm.swarmId)?.groups.map(g=>g.name));
       for(const spec of specs){
         if(spec.group)groups.add(spec.group);
@@ -811,7 +815,7 @@ export class RosterManager {
         return {
           logicalName: item.logicalName,
           displayName:item.displayName,group:item.group,
-          verifier:item.verifier,summary:item.summary,nextSteps:item.nextSteps,
+          verifier:item.verifier,summary:item.summary,unit:item.unit,nextSteps:item.nextSteps,
           briefText: item.briefText,
           nextGen,
           workspaceMode,
@@ -927,7 +931,7 @@ export class RosterManager {
         });
         return [{
           member: this.deps.store.getMemberByInstanceId(swarm.swarmId, member.instanceId)!,
-          group:item.group,verifier: item.verifier,summary:item.summary,nextSteps:item.nextSteps,
+          group:item.group,verifier: item.verifier,summary:item.summary,unit:item.unit,nextSteps:item.nextSteps,
           briefText: item.briefText,
           briefSeq: briefRecord.seq,
           threadId
@@ -978,7 +982,8 @@ export class RosterManager {
             {
               type: "text",
               text: [assignmentHeader,team ? "使用 @"+memberLabel(item.member)+
-                " 收发消息，保持此身份和原线程。完成后用 done 给 @coordinator 回报并引用 #"+item.briefSeq+"，附真实证据。受阻用 blocker。当前职责："+team.roles[item.member.instanceId] : "",item.briefText].filter(Boolean).join("\n\n"),
+                " 收发消息，保持此身份和原线程。完成后用 done 给 @coordinator 回报并引用 #"+item.briefSeq+"，附真实证据。受阻用 blocker。当前职责："+team.roles[item.member.instanceId] : "",item.briefText,
+                instruction(team?.brief,item.unit,item.unit?baseVersion(team?.receipts,item.unit):undefined)].filter(Boolean).join("\n\n"),
               text_elements: []
             }
           ];

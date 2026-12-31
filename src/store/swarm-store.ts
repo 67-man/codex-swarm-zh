@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import {extractDelivery} from "../shared/work.js";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
@@ -564,7 +565,17 @@ export class SwarmStore {
             m.lastErrorMessage ?? (interrupted ? "重连前有未确认的工作。先检查进度，再由主会话接续。" : null),
             now,id,m.instanceId);
       }
-      for (const j of team.jobs) if (j.state === "running" && !team.nativeWorkers?.[j.owner]) j.state = "review";
+      for (const j of team.jobs) if (j.state === "running" && !team.nativeWorkers?.[j.owner]){
+        j.state = "review";
+        if(!j.unit||!j.seq)continue;
+        const worker=this.getMemberByInstanceId(id,j.owner);
+        const last=worker?.lastPostSeq?this.getMessagesBySeqs(id,[worker.lastPostSeq])[0]:undefined;
+        if(last&&last.seq>j.seq&&last.kind==="done"&&last.senderInstanceId===j.owner&&
+          new RegExp("#"+j.seq+"(?![0-9])").test(last.bodyText)){
+          j.reply=last.seq;j.receipt=extractDelivery(last.bodyText);
+          j.issue="重载前已有对应回帖，先核对产物，勿重复执行";
+        }else j.issue="服务重载时未确认交付，先核对已有成果";
+      }
       if (team.jobs.some(j => j.state === "review" || j.state === "queued")) team.paused = true;
       team.revision++;
       this.db.prepare("UPDATE members SET run_state='working',active_turn_id=NULL,updated_at_ms=? WHERE swarm_id=? AND role='coordinator'").run(now,id);

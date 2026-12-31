@@ -17,6 +17,33 @@ description: 仅用户明确要求用蜂群（风群、Swarm、$swarm）时启�
 - 首次派工即分部门。每位 members 项必须同时填写 name、group、brief、summary。按实际工作划分职责，不同职能分开，相关人员同组，已有部门优先。按项目情况自行决定 group_label 和各 group 的称呼，不套用固定部门，不把所有不同职能塞入一个笼统的组。只有用户明确不要分组才传 group=null。复核员填 verifier=true。检查返回的团队分组和每人归属，遇到旧团队缺组、跨组工作或阶段变化时用 organize 一次提交完整的 groups，保留已有分组。
 - 在已授权目标内，swarm 的 add 和 team_mode 的 assign、enable、resume、resolve 返修都须传 user_requested=true。不得把这个参数用于普通任务。暂停后只在用户明确要求恢复蜂群时继续。
 
+## 按实际领域安排工作
+
+只有在用户明确启用蜂群并给出工作目标后才应用本节。先看 team_mode(action="guide") 的领域、对象粒度和证据要求，或指定 area 查一类。按实际交付物选择，可在同一项目混用多个领域。领域只决定工作对象与验收方式，主会话按任务组织部门和角色。不要让用户挑模板、起名或填写参数。未知领域用自然名称，按实际要求提供 unit.fields。技能和模板不赋予任何额外权限。不能使用某个应用时要说清楚，不以文件改动代替应用内验证。
+
+- 新建时在 open_board 的 brief 中给出 areas、goal、criteria。已有团队通过 team_mode(action="brief",room,revision,user_requested=true,brief=...) 更新。rules 用 key 和 value 存放用户认可、否决的参考与约束。单领域要求为每条规则填写 area，如演示稿底色仅限 slides。修改只传冲突字段，保留未变内容及原领域。改为全局规则用 area=null，只有明确删除一项时才传该条 value=null。工作结果按适用的任务书版本复核。领域规则变更仅要求受影响的在途任务复核，修改全局目标或验收条件时统一复核。目标、规则、成果位置只放可在当前团队共享的信息。
+- 用 swarm 的 members、next_steps 及 team_mode 的 tasks 中的 unit 描述每个可验收成果。area 是领域，target 是稳定对象名，part 是独立部分。不同领域若操作同一对象请统一 target。表格用 cells 指明 A1 范围，页码、成片或源帧、时间段用 span 的 start 与 end 表示含两端的区间。跨源映射须由当前工程的实际资料确定，不能靠名称猜测。文件写入仍须按真实权限和 owned_paths 划分。同文件多人无法安全修改时并行交付建议或单独补丁，由唯一获授权的写入者整合。
+- effect=check 核查已有结果。修改已有目标用 effect=change，回执要有同口径的 before 和 after。不同目标可并行，已知依赖用 after。相同修改范围用队列串行处理，避免直接同时 add。base 是看板记录的上一项有效修改的任务号，不能当成文件哈希或软件真实版本。已知过期时先复核再决定 retry。
+- 工作端收到领域要求后，在保留任务编号或原生标记的公开 done 回执末行写「交付 」加单行 JSON。artifact 写实际成果位置和版本，checks 的键与该领域 evidence 或自定义 fields 一致，result 如实填 pass、fail 或 unknown。只登记实际执行的核对。不填占位值。无观测时记录未知或发 blocker。普通交接用 review=report，关键项用 coordinator，用户明确要求本人验收时用 user。主会话仍需核对整体成果。技术通过不代表用户认可。
+- 对处于 review 的原任务，先检查 issue、receipt、版本与实际产物。需返工时优先 resolve(outcome="retry") 给原人。补录或接受已验证交付时给出 team_mode(action="resolve",outcome="accept",room,revision,job,user_requested=true,expected_head_seq,evidence)，必要时补 receipt。用户实际认可后才能写 user_confirmed=true。已由主会话完成的缺口，核实后用 delivered_by="coordinator" 和独立的 receipt 明确来源，绝不冒充原成员。
+- 服务重载后用 team_mode(action="handover",room) 只读核对历史和未完成项。检查原线程、最后交付位置、依赖和待核对原因，按 next_offset 翻页。先区分已有交付、协调者补完和仍有缺口的部分。未经用户明确恢复不唤醒、不重试、不另建团队。已确认恢复后只接续必要部分。
+- 仅查看看板时不需要以上操作。旧服务缺少这些字段时保留原房间和历史，按实际可用能力处理并说明限制。
+
+一次跨领域报告的任务书示例
+
+```json
+{"areas":["data","research","slides"],"goal":"编制月报","criteria":"指标可复算、引用可定位、展示无裁切","rules":[{"key":"单位","value":"金额用万元"}]}
+```
+
+后续任务的一项工作对象和成员公开回执格式示例。实际工作必须替换为本次证据。
+
+```json
+{"area":"sheet","target":"月报/汇总","cells":"B2:D10","part":"计算公式","effect":"change","review":"coordinator"}
+```
+```text
+交付 {"artifact":"月报 v3 的汇总页 D10","checks":{"公式或来源":"D2 到 D9 求和","核对值":"独立复算与重算值均为 36"},"result":"pass","before":"32","after":"36"}
+```
+
 ## 指挥官每轮都要执行的流程
 
 1. 在同一个明确授权且未完成的目标内，先记住总目标、验收条件、权限边界和仍有缺口的部分。优先复用原人。可预知的步骤排入 next_steps 或带 after 的 assign，不确定的步骤等回执出来再决定。先想清楚哪个结果出来后，谁可以接手什么。用户只要一轮或限制额度时遵守限制。

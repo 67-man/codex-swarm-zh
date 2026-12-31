@@ -110,6 +110,11 @@
     const task=m.task!==m.workspace&&(!lead||m.task!==d.title)?m.task:"";
     const summary=compact(m.current_work)||compact(task)||compact(m.responsibility);
     if(state==="closed"||state==="retired")return status[state];
+    const work=m.work_item;
+    if(work&&!lead&&["重载待核对","等待依赖","待主会话转达","等待同一部分","已暂停","离线","交付待验"].includes(work.stage)){
+      const what=compact(m.current_work)||compact(work.unit?.part)||compact(work.unit?.target);
+      return what&&!cell?work.stage+" · "+what:work.stage;
+    }
     if(state==="standby"){
       const last=compact(m.last_work);
       const hint=last||compact(m.current_work)||compact(m.position!==m.role?m.position:"")||summary;
@@ -302,6 +307,21 @@
     if(!lead&&m.worker_mode){
       const detail=m.worker_mode==="native"?"原生子智能体"+(m.native_nickname?" · Codex 昵称 "+m.native_nickname:""):"独立线程";
       ui.main.append(el("p","sp-hint",detail));
+    }
+    if(!lead&&m.work_item&&window.SwarmWork){
+      const w=m.work_item;
+      const lines=[w.unit&&window.SwarmWork.labelUnit(w.unit),w.reason,
+        w.proof?.length&&"验收依据 · "+w.proof.join("、"),w.next&&"下一项 T"+w.next.job+" · "+w.next.summary,
+        w.report&&"待核对 · "+w.report.artifact,
+        w.report?.before&&w.report?.after?w.report.before+" → "+w.report.after:null,
+        ...(w.report?Object.entries(w.report.checks||{}).map(([key,value])=>key+" · "+value):[]),
+        w.last&&"最近交付 T"+w.last.job,...window.SwarmWork.summarizeReceipt(w.last)].filter(Boolean);
+      const details=el("details","sp-more");
+      const body=el("div","sp-hint",lines.join("\n"));
+      body.style.whiteSpace="pre-line";body.style.overflowWrap="anywhere";
+      details.append(el("summary","",d.archived?"交付记录":w.stage+" · 工作与证据"),body);
+      details.open=!!w.report||w.stage==="重载待核对";
+      if(lines.length)ui.main.append(details);
     }
     if(editable&&!lead&&d.team?.enabled&&m.instance_id)removal(ui,d,m);
     const patch={room:d.room,instance_id:m.instance_id,profile_version:m.profile_version||0,

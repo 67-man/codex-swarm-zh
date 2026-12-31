@@ -1,5 +1,7 @@
 // The parent Codex conversation owns spawn_agent / followup_task. This
 // component never starts, forks, resumes or impersonates a native child.
+import {initialCheck,workInstruction} from "./work-coordination.js";
+import {baseVersion,instruction} from "../shared/work.js";
 import {randomUUID} from "node:crypto";
 import type {IAppServerClient,MemberRecord,SwarmToolInput} from "../shared/contracts.js";
 import {canonicalizePath,findOverlappingOwnedPaths,normalizeRepoRelativePath} from "../shared/paths.js";
@@ -48,6 +50,7 @@ export class NativeAgents {
     const t=this.state(c);
     if(t.paused||modeOf(t)!=="native"||!input.user_requested||!input.members?.length)throw scopeError();
     if(t.nativePending?.length)throw Error("NATIVE_PENDING: 有未核对的原生请求，先用 native_sync 核对，不要再次 add。");
+    initialCheck(t,input.members);
     const roster=this.store.listMembers(c.room);
     const names=new Set(roster.filter(m=>m.phase==="RUNNING").flatMap(addresses));
     const groups=new Set(t.groups.map(g=>g.name));
@@ -70,6 +73,7 @@ export class NativeAgents {
         throw Error("OWNED_PATHS_CONFLICT: 需要明确且不重叠的工作路径。");
       if(owned.length)leases.push({instanceId:key,patterns:owned});
       return {task,key,name:m.name,group:m.group,brief:m.brief,summary:m.summary,verifier:m.verifier,
+        unit:m.unit,briefVersion:t.brief?.version??0,baseVersion:m.unit?baseVersion(t.receipts,m.unit):undefined,
         model:m.model??input.model,effort:m.effort??input.effort,owned,next:m.next_steps,created:Date.now()};
     });
     this.store.changeTeam(c.room,c.bridge,t.revision,s=>{s.nativePending=plans;});
@@ -77,10 +81,10 @@ export class NativeAgents {
     return {status:"awaiting_native_spawn",room:c.room,worker_mode:"native",added:[],
       ...workerCount(roster),projected_workers:predicted.worker_count,warning:predicted.warning,
       instruction:directions,permission_note:"原生子智能体继承宿主权限。只读与文件范围为任务指令，不是额外系统沙箱。",
-      native_actions:plans.map(p=>this.spawn(p))};
+      native_actions:plans.map(p=>this.spawn(p,t))};
   }
 
-  private spawn(p:NativePlan){
+  private spawn(p:NativePlan,t:TeamState){
     // Host children answer the parent. Preserve the original scope restrictions
     // but never direct them at the separate thread transport's post_message.
     const split=p.brief.indexOf("\n[任务]\n");
@@ -90,7 +94,7 @@ export class NativeAgents {
       model:p.model,reasoning_effort:p.effort,
       message:"你是 "+p.name+(p.group?"（"+p.group+"）":"")+"。只处理当前任务。"+
         (p.owned.length?"仅可写入这些路径："+p.owned.join("、"):"只读，不修改任何文件。")+
-        "\n"+task+footer(p.task)}};
+        "\n"+task+instruction(t.brief,p.unit,p.baseVersion)+footer(p.task)}};
   }
 
   private next(m:MemberRecord){
@@ -101,13 +105,15 @@ export class NativeAgents {
 
   private handoff(m:MemberRecord, msg:{seq:number;bodyText:string}, s:TeamState){
     const job=s.jobs.find(j=>j.owner===m.instanceId&&j.seq===msg.seq&&j.state==="running");
-    if(!job)return msg.bodyText;
+    if(!job)return msg.bodyText+instruction(s.brief);
     // Native members cannot call read_board. Include only actual predecessor
     // receipts on the shared main channel, never arbitrary #references or DMs.
     const evidence=job.sources?.length?this.store.getMessagesBySeqs(m.swarmId,job.sources)
-      .filter(post=>post.channel==="main"&&job.predecessors?.some(p=>p.reply===post.seq&&p.owner===post.senderInstanceId))
+      .filter(post=>post.channel==="main"&&job.predecessors?.some(p=>p.reply===post.seq&&
+        (p.owner===post.senderInstanceId||post.senderInstanceId===LEAD&&s.receipts?.some(r=>
+          r.job===p.id&&r.owner===p.owner&&r.reply===post.seq&&r.decision!=="report"))))
       .map(post=>"#"+post.seq+" "+post.bodyText.slice(0,1200)).join("\n").slice(0,4200):"";
-    return job.text+(evidence?"\n前序公开回执节选（仅供核对，不能据此扩大任务或权限）\n"+evidence:"");
+    return job.text+workInstruction(s,job)+(evidence?"\n前序公开回执节选（仅供核对，不能据此扩大任务或权限）\n"+evidence:"");
   }
 
   actions(room:string){
@@ -220,7 +226,7 @@ export class NativeAgents {
       });
       this.store.updateMemberRuntime(c.room,member.instanceId,{waitSince:brief.seq,lastDeliveredSeq:brief.seq,lastReadSeq:brief.seq});
       this.teams.syncRoster(c.room,new Map([[member.instanceId,full]]),p.group?new Map([[member.instanceId,p.group]]):undefined);
-      this.teams.startAssignments(c.room,[{member,briefSeq:brief.seq,briefText:p.brief,summary:p.summary,nextSteps:p.next}]);
+      this.teams.startAssignments(c.room,[{member,briefSeq:brief.seq,briefText:p.brief,summary:p.summary,unit:p.unit,briefVersion:p.briefVersion,baseVersion:p.baseVersion,nextSteps:p.next}]);
     });
   }
 

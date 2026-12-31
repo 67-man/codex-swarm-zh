@@ -1,4 +1,6 @@
 import {z} from "zod/v4";
+import {workUnit,briefPatch,delivery,baseVersion,overlaps,briefChanged,updateBrief,extractDelivery,type WorkUnit,type NextWork} from "../shared/work.js";
+import {memberWork,projectView,recordReceipt,lockOwner,reviewReason} from "./work-coordination.js";
 import {missingReceipt,openBlockers} from "./coordination.js";
 import {COORDINATOR_INSTANCE_ID as LEAD} from "../shared/constants.js";
 import type {MemberRecord, SwarmRecord} from "../shared/contracts.js";
@@ -15,12 +17,19 @@ const name=address;
 export const shortText=z.string().trim().max(32).regex(/^[^\p{Cc}\p{Cf}]*$/u);
 const group = z.strictObject({name:groupName,members:z.array(name).min(1)});
 const assignment = z.strictObject({
+  unit:workUnit.optional().describe("领域、交付对象、独立部分和验收方式。不同领域也能通过 after 接力。"),
   member:name.optional(), group:groupName.optional(), text:z.string().trim().min(1).max(6000),
   summary:shortText.optional().describe("显示在蜜蜂名字下面的当前工作。用 4–10 字动宾短语，如「联调登录接口」。"),
   after:z.array(z.number().int().positive()).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
 });
 export const teamInput = z.strictObject({
-  action:z.enum(["status","enable","organize","assign","pause","resume","resolve","checkpoint","remove","close"]),
+  action:z.enum(["guide","brief","handover","status","enable","organize","assign","pause","resume","resolve","checkpoint","remove","close"]),
+  area:z.string().trim().min(1).max(36).optional().describe("guide 仅查一个领域。留空列出全部。不打开房间。"),
+  brief:briefPatch.optional().describe("brief 更新当前目标、验收要求及指定约束，未提供的条目保留。"),
+  offset:z.number().int().nonnegative().optional().describe("handover 只读交接记录的起点，每页 25 项。"),
+  receipt:delivery.optional().describe("resolve 验收时补录已实际核验的成果依据。"),
+  delivered_by:z.enum(["worker","coordinator"]).optional().describe("协调者实际补完时才用 coordinator，保留真实来源。"),
+  user_confirmed:z.literal(true).optional().describe("仅用户确实明确认可该项交付时填写。不可代为确认。"),
   member:address.optional().describe("remove 只按在队成员的精确名字移出一人，不重建团队。"),
   instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional().describe("remove 可使用 status 中的在队成员实例标识。"),
   room:z.string().uuid().optional(), revision:z.number().int().positive().optional(),
@@ -106,8 +115,8 @@ export class TeamCoordinator {
   }
 
   startAssignments(room:string,batch:Array<{member:MemberRecord;briefSeq:number;briefText:string;
-    summary?:string;nextSteps?:Array<{summary:string;text:string}>}>) {
-    const planned=batch.filter(row=>row.nextSteps?.length!==0);
+    summary?:string;unit?:WorkUnit;nextSteps?:NextWork[];briefVersion?:number;baseVersion?:number}>) {
+    const planned=batch.filter(row=>row.unit||row.nextSteps?.length!==0);
     if(!planned.length)return;
     this.store.changeTeam(room,this.bridge(room),undefined,t=>{
       const batchId=t.nextId;
@@ -116,10 +125,12 @@ export class TeamCoordinator {
         let previous=t.nextId++;
         t.jobs.push({id:previous,owner,batch:batchId,initial:true,seq:entry.briefSeq,after:[],
           text:entry.briefText.split("\n[任务]\n").at(-1)!.trim().slice(0,6000),summary:entry.summary,
-          state:"running",checkOnDelivery:entry.nextSteps===undefined});
+          unit:entry.unit,briefVersion:entry.briefVersion??t.brief?.version??0,
+          baseVersion:entry.unit?(entry.baseVersion??baseVersion(t.receipts,entry.unit)):undefined,
+          state:"running",checkOnDelivery:!entry.unit&&entry.nextSteps===undefined});
         for(const step of entry.nextSteps??[]){
           const id=t.nextId++;
-          t.jobs.push({id,owner,batch:batchId,summary:step.summary,text:step.text,state:"queued",
+          t.jobs.push({id,owner,batch:batchId,unit:step.unit,summary:step.summary,text:step.text,state:"queued",
             after:[previous],predecessors:[{id:previous,owner}]});
           previous=id;
         }
@@ -144,9 +155,10 @@ export class TeamCoordinator {
     const pending=state.jobs.filter(j=>!terminal(j));
     return {
       enabled:!state.closedAt, paused:state.paused, revision:state.revision, started_at_ms:state.startedAt,
+      project_work:projectView(state),
       last_checkpoint:state.checkpoint?.head===room.headSeq?state.checkpoint:undefined,
       team_name:state.teamName,group_label:state.groupLabel||"",worker_mode:modeOf(state),
-      pending_native:(state.nativePending??[]).map(p=>({name:p.name,task_name:p.task,group:p.group,summary:p.summary})) ,
+      pending_native:(state.nativePending??[]).map(p=>({name:p.name,task_name:p.task,group:p.group,summary:p.summary,unit:p.unit})) ,
       completed:state.completed, closed_at_ms:state.closedAt,
       groups:state.groups.map(g=>({name:g.name,members:g.members
         .filter(id=>room.status!=="ACTIVE"||live.some(m=>m.instanceId===id)).map(alias)})).filter(g=>g.members.length),
@@ -163,6 +175,7 @@ export class TeamCoordinator {
         const noteText=note&&note.turn===m.lastCompletedTurnId&&note.job===current?.id?note.text:undefined;
         const position=state.positions?.[id]??m.profile?.position;
         return {name:m.logicalName,display_name:memberLabel(m,state.names[id]),instance_id:id,thread_id:m.threadId,
+          work_item:m.role==="worker"?memberWork(state,m):undefined,
           worker_mode:m.role==="coordinator"?undefined:native?"native":"independent",
           native_path:native?.path,native_nickname:native?.hostName,needs_report:native?.waitingForReport,
           position:position||(m.role==="coordinator"?"协调者":undefined),
@@ -254,6 +267,13 @@ export class TeamCoordinator {
     if(input.revision===undefined) throw Error("请先读取 team_mode 的 status，提供当前 revision。");
     const out=this.store.changeTeam(room,bridge,input.revision,(t,append,clearInterruption)=>{
       switch(input.action){
+        case "brief": {
+          if(!input.brief||!input.user_requested)throw Error("WORK_BRIEF: 请提供明确授权目标的任务书。");
+          const next=updateBrief(t.brief,input.brief);
+          if(next!==t.brief)delete t.checkpoint;
+          t.brief=next;
+          break;
+        }
         case "organize": {
           if (!input.groups && !input.roles && !input.positions && !input.current_work &&
             !input.worker_mode && !input.team_name && input.group_label===undefined)throw Error("请提供团队名、协作分类、职位或当前工作。");
@@ -288,12 +308,16 @@ export class TeamCoordinator {
               if (!rows[index-1]) throw Error("前置任务须在本批较早的位置，序号从 1 开始。");
               return rows[index-1];
             }))];
+            if(item.unit?.effect==="change"&&t.nativePending?.some(p=>p.unit?.effect==="change"&&overlaps(p.unit,item.unit!)))
+              throw Error("WORK_CONFLICT: 原生名额尚未确认，请先核对原任务。");
+            if(item.unit?.effect==="change"&&targets.length>1)
+              throw Error("WORK_CONFLICT: 整组不能同时修改同一部分。按实际对象或独立部分逐人安排。");
             const batch:number[]=[];
             for(const owner of targets) {
               const m=workers.find(w=>w.instanceId===owner);
               if(!m?.threadId||authBlocked(m)||m.lastErrorCode) throw Error("成员缺失或受阻，不能把分工转给替代线程。");
               const id=t.nextId++;
-              t.jobs.push({id,owner,batch:batchId,after:[...after],text:item.text,summary:item.summary||undefined,state:"queued",
+              t.jobs.push({id,owner,batch:batchId,after:[...after],unit:item.unit,text:item.text,summary:item.summary||undefined,state:"queued",
                 predecessors:after.map(source=>({id:source,owner:t.jobs.find(j=>j.id===source)!.owner}))});
               batch.push(id);
             }
@@ -321,9 +345,39 @@ export class TeamCoordinator {
               clearInterruption(m.instanceId);
               m.lastErrorCode=null;
             }
+            if(j.unit)delete j.unit.base;
+            delete j.issue;delete j.receipt;delete j.briefVersion;delete j.baseVersion;
             j.state="queued";delete j.removed_dependencies;delete j.initial;delete j.checkOnDelivery;delete j.seq;delete j.reply;
           } else {
-            if(input.outcome==="accept"&&(j.state!=="review" || m?.lastErrorCode || !j.reply))
+            if(input.outcome==="accept"&&j.unit){
+              if(!input.user_requested||j.state!=="review"||!m||j.after.length||j.removed_dependencies?.length||
+                m.lastErrorCode&&m.lastErrorCode!=="teamInterrupted"||this.wakes.hasPendingWork(room,m.instanceId))
+                throw Error("WORK_REVIEW: 只能核对无未决依赖的原成员交付。");
+              if(input.expected_head_seq!==this.store.getSwarm(room)?.headSeq||!input.evidence)
+                throw Error("WORK_REVIEW: 请核对最新回帖，提供 expected_head_seq 和实际验收依据 evidence。");
+              if(j.unit.review==="user"&&!input.user_confirmed)throw Error("WORK_USER: 此项须由用户确认。");
+              const replaced=input.delivered_by==="coordinator";
+              const old=briefChanged(t.brief,j)||j.baseVersion!==baseVersion(t.receipts,j.unit);
+              if(replaced||old||m.lastErrorCode==="teamInterrupted"){
+                if(!input.receipt)throw Error("WORK_EVIDENCE: 需提供按最新要求和基线实际复核过的交付依据。");
+              }
+              if(lockOwner(t,j.unit,j.id))throw Error("WORK_CONFLICT: 尚有同一部分的修改待交接。");
+              const original=j.reply?this.store.getMessagesBySeqs(room,[j.reply])[0]:undefined;
+              if(!replaced&&(!original||original.senderInstanceId!==j.owner||original.kind!=="done"||
+                  !j.seq||!new RegExp("#"+j.seq+"(?![0-9])").test(original.bodyText)))
+                throw Error("WORK_REVIEW: 缺少原成员的对应交付，不能代报其成果。");
+              if(input.receipt)j.receipt=input.receipt;
+              if(m.lastErrorCode==="teamInterrupted"){clearInterruption(m.instanceId);m.lastErrorCode=null;}
+              if(replaced||input.receipt||input.user_confirmed){
+                const check=append({swarmId:room,kind:"done",senderInstanceId:LEAD,senderName:"coordinator",mentions:[],
+                  text:"[T"+j.id+(replaced?" 协调者补完":" 已复核")+"] "+input.evidence+
+                    (j.receipt?"\n交付 "+JSON.stringify(j.receipt):"")});
+                j.reply=check.seq;
+              }
+              recordReceipt(t,j,replaced?"coordinator":"worker",input.user_confirmed?"user":"coordinator",input.evidence);
+              const native=t.nativeWorkers?.[j.owner];
+              if(native)native.waitingForReport=false;
+            }else if(input.outcome==="accept"&&(j.state!=="review" || m?.lastErrorCode || !j.reply))
               throw Error("只能验收已有回帖且无错误的待核对任务。");
             finishJob(t,j,input.outcome==="accept");
           }
@@ -336,7 +390,7 @@ export class TeamCoordinator {
             throw Error("TEAM_CHANGED: 已暂停或有新回帖，先检查当前进度。");
           if(input.outcome==="complete"&&(!workers.length||t.nativePending?.length||t.jobs.some(j=>!terminal(j))||
             workers.some(m=>m.activeTurnId||m.runState==="working"||m.lastErrorCode||t.nativeWorkers?.[m.instanceId]?.waitingForReport||
-              this.wakes.hasPendingWork(room,m.instanceId)||missingReceipt(this.store,m))||openBlockers(this.store,room).length))
+              this.wakes.hasPendingWork(room,m.instanceId)||missingReceipt(this.store,m,t))||openBlockers(this.store,room).length))
             throw Error("TEAM_UNFINISHED: 存在未交接、执行中、待核对或受阻的工作，不能登记完成。");
           t.checkpoint={outcome:input.outcome,evidence:input.evidence,head:input.expected_head_seq!,at:Date.now()};
           break;
@@ -378,6 +432,15 @@ export class TeamCoordinator {
           (m.instanceId!==parking && this.wakes.hasPendingWork(room,m.instanceId))) continue;
       const job=t.jobs.find(j=>j.owner===m.instanceId&&!terminal(j));
       if(!job || job.state!=="queued" || job.after.length) continue;
+      if(job.unit){
+        if(lockOwner(t,job.unit,job.id))continue;
+        const base=baseVersion(t.receipts,job.unit);
+        if(job.unit.base!==undefined&&job.unit.base!==base){
+          job.state="review";job.issue="对象基线已变化，按最新版本重新分配";continue;
+        }
+        job.baseVersion=base;
+      }
+      job.briefVersion=t.brief?.version??0;
       const role=t.roles[m.instanceId]??"";
       const sources=job.sources?.length?"\n先读前序交付 "+job.sources.map(x=>"#"+x).join("、")+"。":"";
       const record=append({swarmId:room,kind:"contract",senderName:"coordinator",senderInstanceId:LEAD,
@@ -407,6 +470,12 @@ export class TeamCoordinator {
         if(last?.senderInstanceId===m.instanceId) j.reply=last.seq;
         if(ok && last?.kind==="done" && last.senderInstanceId===m.instanceId &&
           new RegExp("#"+j.seq+"(?![0-9])").test(last.bodyText)) {
+          if(j.unit){
+            j.receipt=extractDelivery(last.bodyText);
+            j.issue=reviewReason(t,j);
+            if(j.issue){j.state="review";return;}
+            recordReceipt(t,j,"worker","report");
+          }
           finishJob(t,j,true);
           // One bounded verification of the initial delivery. A concrete
           // queue, another direct handoff or a pause always takes precedence.
@@ -418,7 +487,7 @@ export class TeamCoordinator {
               text:"对照首轮任务 #"+j.seq+" 与刚才的交付，检查是否有未覆盖的验收条件。仅核对已有成果与证据，遵守首轮全部限制；不写文件、不联网、不重复已做的检查。简短报告证据和未解决项，交回主会话决定后续。"});
           }
         }
-        else j.state="review";
+        else {j.state="review";if(j.unit)j.issue=ok?"任务编号或交付回帖待核对":"执行未确认，保留现场";}
       }
       if(!t.paused && ok) this.dispatch(t,this.workers(room),room,append,launch,otherMentions?undefined:m.instanceId);
     });

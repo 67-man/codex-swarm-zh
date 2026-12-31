@@ -31,8 +31,19 @@ class Provider(http.server.BaseHTTPRequestHandler):
             seq,job=task[-1] if task else (initial[-1] if initial else '0','0')
             self.server.calls.append((who,int(job)))
             self.server.sent.append((who,payload.get('model'),(payload.get('reasoning') or {}).get('effort')))
+            report=f"@coordinator [done] #{seq} evidence T{job}"
+            if who=="paloma":
+                current=json.dumps(inputs[start:],ensure_ascii=False)
+                assert "共享任务书 v1" in current and "经营摘要" in current
+                if job=='0':
+                    assert "样本口径" in current and "复算结果" in current
+                    receipt=dict(artifact="sheet rev 2",checks={"样本口径":"3 rows","复算结果":"3+6=9"},result="pass")
+                else:
+                    assert "页码" in current and "放映检查" in current
+                    receipt=dict(artifact="slide rev 3",checks={"页码":"1","放映检查":"title readable"},result="pass")
+                report+="\n交付 "+json.dumps(receipt,ensure_ascii=False)
             item=dict(type="function_call",id="fc"+uid,call_id="call"+uid,name="post_message",
-                      arguments=json.dumps(dict(kind="done",text=f"@coordinator [done] #{seq} evidence T{job}")))
+                      arguments=json.dumps(dict(kind="done",text=report)))
         else:
             item=dict(type="message",id="msg"+uid,role="assistant",content=[dict(type="output_text",text="ok")])
         ev("response.output_item.added",output_index=0,item=item)
@@ -207,6 +218,27 @@ enabled = false
                     assert "可接手" in call("read_board",since=0)["next_step"]
                     print("PASS one add, no second assignment call, original thread delivered",expected,"stages")
                     change(call,'close',confirm_close=True,expected_head_seq=finished['head_seq'])
+            # A single independent member can move from analysis to presentation
+            # without a fresh user prompt, retaining identity, scope and evidence.
+            with session(str(uuid.uuid4())) as call:
+                start=len(api.calls)
+                header=dict(areas=['data','slides'],goal="经营摘要",criteria="核对数值再检查第一页")
+                board=call("open_board",user_requested=True,worker_mode="independent",team_name="Ledger",project=str(project),
+                           title="数据与演示",brief=header,model="gpt-6.3-astra")
+                room=board["room"]
+                assert board["team"]["project_work"]["brief"]["criteria"]==header["criteria"]
+                call('view_state',room=room,mode='inline')
+                row=dict(name='Paloma',group='分析',brief='Check the sample numbers.',unit=dict(area="data",target="sample"),
+                    next_steps=[dict(text="Check the presentation page.",summary="校对投影",unit=dict(area="slides",target="deck"))])
+                added=call('swarm',action='add',user_requested=True,members=[row])
+                finished=settle(call,2)
+                journal=call("team_mode",action="handover",room=room)
+                assert [r["unit"]["area"] for r in journal["history"]]==["slides","data"]
+                assert journal["workers"][0]["thread_id"]==added["added"][0]["thread_id"]
+                assert len(api.calls)==start+2 and not journal["remaining"]
+                assert finished["project_work"]["delivered"]==2
+                print("PASS work multi-domain independent member received both contracts, kept one thread and two receipts")
+                change(call,'close',confirm_close=True,expected_head_seq=finished['head_seq'])
             # An isolated app-server uses only the local fixture provider.
             with session(str(uuid.uuid4())) as call:
                 start=len(api.calls)

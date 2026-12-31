@@ -17,12 +17,13 @@ const project=process.cwd(),sid="77777777-3333-4444-bbbb-222222222222";
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const caller={role:"coordinator",swarmId:sid,bridgeSessionId:"test-b",codexThreadId:"test-coord",cwd:project};
 function suite(t,n=1){
- const calls=[],store=new SwarmStore(":memory:");
+ const calls=[],prompts=[],store=new SwarmStore(":memory:");
  const original=store.createSwarm({swarmId:sid,cwd:project,coordinatorModel:"test-only",repoRoot:null,
     coordinatorThreadId:caller.codexThreadId,bridgeSessionId:caller.bridgeSessionId,nowMs:10});
  const mock={onNotification(){return ()=>{}},onUnexpectedExit(){return ()=>{}},onBlockedInteractiveRequest(){return ()=>{}},
    async request(method,params){
     calls.push({method,thread:params?.threadId});
+    if(method==="turn/start")prompts.push(params.input[0].text);
     if(method==="config/read")return {config:{}};
     if(method==="thread/resume"||method==="thread/settings/update")return {};
     if(method==="turn/start")return {turn:{id:"continuation-"+calls.length}};
@@ -49,7 +50,7 @@ function suite(t,n=1){
     method:'turn/completed',params:{threadId:get(i).threadId,turn:{id:turnId,status,...(status==="failed"?{error:{message,codexErrorInfo:code}}:{})}}
  });
  const history=()=>store.listBoardMessages(sid);
- return {store,calls,runner,mon,mock,get,finish,history};
+ return {store,calls,prompts,runner,mon,mock,get,finish,history};
 }
 test("explicit and desktop worker paths take precedence over a local npm stub",t=>{
  const root=fs.mkdtempSync(path.join(project,"runtime-fixture-"));
@@ -1239,4 +1240,262 @@ test("a slow native read cannot bury a blocker already waiting for a decision",a
    const response=await boundedWait(runner,0,{wait_until:"progress"});
    assert.equal(response.messages.at(-1).kind,"blocker");
  }finally{done();await wait(15)}
+});
+
+
+// Multi-domain tests use only ephemeral members and local, synthetic evidence.
+import {guides,guide,overlaps,workUnit,deliveryIssue,updateBrief,instruction,extractDelivery} from "../build/shared/work.js";
+const unitOf=(area,target="Q4",extra={})=>({area,target,...extra});
+const proofOf=(unit,extra={})=>({artifact:unit.target+" rev B",result:"pass",
+ checks:Object.fromEntries((unit.fields??guide(unit.area).evidence).map((k,i)=>[k,"example evidence "+(i+1)])),
+ ...(unit.effect==="change"?{before:"value A",after:"value B"}:{}),...extra});
+const briefOf=()=>({goal:"每月经营报告",criteria:"核对数据来源并检查投影版",
+ areas:["data","sheet","slides"],rules:[{key:"采用",value:"已核对的原始数据"},{key:"避免",value:"无口径数字"}]});
+const postWork=async(f,i,proof)=>{
+ await waitFor(()=>f.get(i).activeTurnId);
+ const j=f.team().tasks.find(j=>j.owner===f.get(i).logicalName&&j.state==="running");
+ assert(j);
+ await f.postResult(i,{text:"@coordinator #"+j.seq+" 已交付\n交付 "+JSON.stringify(proof)});
+};
+test("work guides cover every declared domain and allow a custom evidence contract",async t=>{
+ const {rpc,calls}=await boardTeam(t,0);
+ const info=await rpc("team_mode",{action:"guide"});
+ assert.equal(info.areas.length,19);assert.equal(new Set(info.areas.map(a=>a.id)).size,19);
+ assert.equal(calls.length,0);
+ for(const g of info.areas){
+  const u=unitOf(g.id),sample=proofOf(u);
+  assert.equal(guide(g.label).id,g.id);
+  assert.equal(deliveryIssue(u,sample),undefined);
+  delete sample.checks[g.evidence[0]];
+  assert(deliveryIssue(u,sample).includes(g.evidence[0]));
+  const message=instruction(undefined,u);
+  assert(message.includes(g.verify));
+  assert(deliveryIssue(u,extractDelivery(message)));
+ }
+ const custom=workUnit.parse(unitOf("展览布置","4 号展位",{fields:["展位尺寸","核对照片"]}));
+ assert.equal(deliveryIssue(custom,proofOf(custom)),undefined);
+ assert(!workUnit.safeParse({...custom,fields:["A","A"]}).success);
+ assert(!workUnit.safeParse({...custom,fields:["constructor"]}).success);
+ assert(!extractDelivery("交付 {invalid}"));
+ assert(deliveryIssue(custom,{...proofOf(custom),result:"unknown"}));
+});
+test("work requirements update only named fields, omit untouched rules and require explicit authorisation",async t=>{
+ const {rpc,team,store,calls}=await boardTeam(t,0);
+ const patch=(brief,extra={})=>rpc("team_mode",{action:"brief",room:sid,revision:team().revision,brief,...extra});
+ await assert.rejects(patch(briefOf()),/SWARM_EXPLICIT/);
+ await assert.rejects(patch({goal:"missing criteria"},{user_requested:true}),/WORK_BRIEF/);
+ const before=team().revision;
+ const b=(await patch(briefOf(),{user_requested:true})).project_work.brief;
+ assert.equal(b.version,1);
+ await assert.rejects(patch({goal:"old revision"},{user_requested:true,revision:before}),/TEAM_CHANGED/);
+ const b2=(await patch({rules:[{key:"采用",value:"修订后的数据"}]},{user_requested:true})).project_work.brief;
+ assert.equal(b2.version,2);assert.equal(b2.goal,b.goal);assert.equal(b2.criteria,b.criteria);
+ assert.deepEqual(b2.rules,[{key:"采用",value:"修订后的数据"},b.rules[1]]);
+ assert.equal(updateBrief(b2,{rules:[{key:"采用",value:"修订后的数据"}]}).version,2);
+ assert.deepEqual(updateBrief(b2,{rules:[{key:"避免",value:null}]}).rules,[b2.rules[0]]);
+ assert.equal(store.getSwarm(sid).headSeq,0);assert.equal(calls.length,0);
+});
+test("work spreadsheet rectangles, time spans and independent parts use logical overlap, not just filenames",()=>{
+ const sheet=(cells,part)=>workUnit.parse({area:"sheet",target:"销售",cells,part});
+ assert(overlaps(sheet("B2:D10"),sheet("$D$8:F12")));
+ assert(overlaps(sheet("AZ2:BA6"),sheet("BA5")));
+ assert(!overlaps(sheet("z2:Z8"),sheet("AA1:AB9")));
+ assert(overlaps(sheet("F9:B2"),sheet("D3")));
+ assert(!overlaps(sheet("F9:B2","公式"),sheet("D3","格式")));
+ assert(!workUnit.safeParse({area:"sheet",target:"x",cells:"A0"}).success);
+ const frames=(x,y,part)=>workUnit.parse(unitOf("video","shot",{span:{start:x,end:y},part}));
+ assert(overlaps(frames(4400,4456,"手臂"),frames(4456,4470,"手臂")));
+ assert(!overlaps(frames(4400,4456,"手臂"),frames(4457,4470,"手臂")));
+ assert(!overlaps(frames(4400,4456,"手臂"),frames(4450,4470,"机位")));
+ assert(overlaps(frames(4400,4456),unitOf("scene","SHOT")));
+ assert.throws(()=>frames(7,1));
+});
+test("work queues an overlapping update while another area proceeds and releases only checked work",async t=>{
+ const f=await resident(t,3);
+ await f.act("brief",{user_requested:true,brief:briefOf()});
+ const a=unitOf("sheet","Q4",{part:"公式",cells:"B2:D10",effect:"change"});
+ const b={...a,cells:"D8:F12"},c={...a,part:"样式"};
+ await f.act("assign",{tasks:[a,b,c].map((unit,i)=>({member:"member"+(i+1),text:"处理对应部分",unit}))});
+ await waitFor(()=>f.get(1).activeTurnId&&f.get(3).activeTurnId);
+ assert.equal(f.get(2).activeTurnId,null);assert.equal(f.team().roster[2].work_item.stage,"等待同一部分");
+ await postWork(f,3,proofOf(c));assert.equal(f.get(2).activeTurnId,null);
+ await postWork(f,1,proofOf(a,{after:"value A"}));
+ assert.equal(f.team().tasks[0].state,"review");assert.match(f.team().tasks[0].issue,/相同/);
+ assert.equal(f.get(2).activeTurnId,null);
+ await assert.rejects(f.act("resolve",{job:1,outcome:"accept",user_requested:true,evidence:"checked",expected_head_seq:f.history().at(-1).seq}),/WORK_EVIDENCE/);
+ await f.act("resolve",{job:1,outcome:"retry"});await postWork(f,1,proofOf(a));
+ await waitFor(()=>f.get(2).activeTurnId);
+ assert.equal(f.team().tasks[0].baseVersion,1);
+ await postWork(f,2,proofOf(b));
+ assert.equal(f.team().project_work.delivered,3);
+ assert.equal(f.team().roster[2].work_item.last.receipt.artifact,"Q4 rev B");
+ await f.act("assign",{tasks:[{member:"member2",unit:{...a,base:0},text:"旧版请求"}]});
+ assert.match(f.team().tasks[0].issue,/基线/);
+ assert.equal(f.calls.length,4);
+});
+test("work cross-domain workflow cannot replace human approval with a technical pass",async t=>{
+ const f=await boardTeam(t,3);
+ await f.act("brief",{user_requested:true,brief:briefOf()});
+ const a=unitOf("data"),b=unitOf("research","sources"),c=unitOf("slides","Q4 deck",{review:"user"});
+ await f.act("assign",{tasks:[{member:"member1",text:"核对数据",unit:a},{member:"member2",text:"查证来源",unit:b},
+   {member:"member3",text:"整合成幻灯片",unit:c,after:[1,2]}]});
+ assert.equal(f.team().roster[3].work_item.stage,"等待依赖");
+ await postWork(f,1,proofOf(a));assert(!f.get(3).activeTurnId);
+ await postWork(f,2,proofOf(b));
+ await waitFor(()=>f.get(3).activeTurnId);
+ assert.equal(f.team().tasks[0].sources.length,2);
+ assert(f.prompts.at(-1).includes("放映检查"));assert(!f.history().at(-1).bodyText.includes("格式示例"));
+ await postWork(f,3,proofOf(c));assert.equal(f.team().completed,2);
+ assert.match(f.team().tasks[0].issue,/用户/);
+ const decision={job:3,outcome:"accept",user_requested:true,evidence:"用户已明确认可此版本",expected_head_seq:f.history().at(-1).seq};
+ await assert.rejects(f.act("resolve",decision),/WORK_USER/);
+ await f.act("resolve",{...decision,user_confirmed:true});
+ assert.equal(f.team().project_work.recent.at(-1).decision,"user");
+ assert.equal(f.team().completed,3);
+ const handover=await f.rpc("team_mode",{room:sid,action:"handover"});
+ assert.equal(handover.history_total,3);assert.equal(handover.remaining.length,0);
+ assert.equal(handover.history[0].unit.area,"slides");
+ assert.equal(f.calls.length,3);
+});
+test("work brief edits quarantine stale results while queued successors receive current acceptance criteria",async t=>{
+ const f=await resident(t,2);
+ await f.act("brief",{user_requested:true,brief:briefOf()});
+ const u=unitOf("data");
+ await f.act("assign",{tasks:[{member:"member1",text:"复算",unit:u},{member:"member2",text:"核对",unit:unitOf("document"),after:[1]}]});
+ await waitFor(()=>f.get(1).activeTurnId);
+ await f.act("brief",{user_requested:true,brief:{criteria:"使用新验收条件"}});
+ await postWork(f,1,proofOf(u));assert.equal(f.team().completed,0);
+ assert.match(f.team().tasks[0].issue,/任务书/);assert(!f.get(2).activeTurnId);
+ const checked={job:1,outcome:"accept",evidence:"重新核对",user_requested:true,expected_head_seq:f.history().at(-1).seq};
+ await assert.rejects(f.act("resolve",checked),/WORK_EVIDENCE/);
+ await f.act("resolve",{...checked,receipt:proofOf(u)});
+ await waitFor(()=>f.get(2).activeTurnId);
+ assert.match(f.prompts.at(-1),/使用新验收条件/);
+ assert.equal(f.team().tasks[0].briefVersion,2);
+ assert.equal(f.team().project_work.recent[0].decision,"coordinator");
+});
+
+test("work recovery preserves checked output, accepts a coordinator completion and resumes only the gap",async t=>{
+ const f=await resident(t,3);
+ const a=unitOf("research","source"),b=unitOf("data","chart"),c=unitOf("slides","P4");
+ await f.act("brief",{user_requested:true,brief:briefOf()});
+ await f.act("assign",{tasks:[
+  {member:"member1",text:"source",unit:a},{member:"member2",text:"chart",unit:b},
+  {member:"member3",text:"integrate",unit:c,after:[1,2]}]});
+ await waitFor(()=>f.get(1).activeTurnId&&f.get(2).activeTurnId);
+ await postWork(f,1,proofOf(a));
+ const ids=[1,2,3].map(i=>f.get(i).threadId);
+ f.store.releaseTeams(caller.bridgeSessionId);
+ const bridge="after-reload";
+ f.runner.teams.claim(sid,caller.codexThreadId,bridge);
+ const panel=new NativePanel(f.store,f.runner,bridge,caller.codexThreadId);
+ panel.bindHost(caller.codexThreadId);
+ const handover=async()=> (await panel.special("team_mode",{action:"handover",room:sid})).structuredContent;
+ const before=await handover();
+ assert(before.paused&&before.read_only);assert.equal(before.history_total,1);
+ assert.deepEqual(before.remaining.map(r=>[r.job,r.state,r.after]),[[2,"review",[]],[3,"queued",[2]]]);
+ assert.deepEqual(before.workers.map(w=>w.thread_id),ids);
+ assert.deepEqual(await handover(),before);assert.equal(f.calls.length,2);
+ const fix={job:2,outcome:"accept",expected_head_seq:before.head_seq,user_requested:true,
+   evidence:"coordinator independently reproduced the missing chart",receipt:proofOf(b)};
+ await assert.rejects(f.act("resolve",fix),/WORK_REVIEW/);
+ await assert.rejects(f.act("resolve",{...fix,delivered_by:"coordinator",receipt:undefined}),/WORK_EVIDENCE/);
+ await f.act("resolve",{...fix,delivered_by:"coordinator"});
+ assert.equal(f.calls.length,2);assert.equal(f.get(2).lastErrorCode,null);
+ const after=await handover();
+ assert(after.paused);assert.equal(after.history[0].source,"coordinator");assert.equal(after.history_total,2);
+ assert.deepEqual(after.remaining.map(j=>j.job),[3]);assert.deepEqual(after.remaining[0].after,[]);
+ await assert.rejects(panel.special("team_mode",{action:"resume",revision:after.revision,room:sid}),/SWARM_EXPLICIT/);
+ await panel.special("team_mode",{action:"resume",revision:after.revision,room:sid,user_requested:true});
+ await postWork(f,3,proofOf(c));
+ assert.deepEqual([1,2,3].map(i=>f.get(i).threadId),ids);
+ assert.deepEqual(f.calls.filter(x=>x.method==="turn/start").map(c=>c.thread).sort(),ids.slice().sort());
+ assert.equal((await handover()).history_total,3);
+ await f.act("checkpoint",{evidence:"all verified, coordinator supplement recorded separately",
+  outcome:"complete",expected_head_seq:f.history().at(-1).seq});
+ assert.equal(f.team().last_checkpoint.outcome,"complete");
+});
+test("work recovery keeps the exact reply posted before a lost turn completion",async t=>{
+ const f=await resident(t,1),unit=unitOf("document","section");
+ await f.act("assign",{tasks:[{member:"member1",text:"section",unit}]});
+ await waitFor(()=>f.get(1).activeTurnId);
+ const seq=f.team().tasks[0].seq;
+ await f.runner.handlePostMessage(worker(f.get(1)),{kind:"done",text:"@coordinator #"+seq+" ready\n交付 "+JSON.stringify(proofOf(unit))});
+ f.store.releaseTeams(caller.bridgeSessionId);
+ f.runner.teams.claim(sid,caller.codexThreadId,"new-bridge");
+ const j=f.team().tasks[0];
+ assert.equal(j.reply,f.history().at(-1).seq);
+ assert.equal(j.receipt.artifact,"section rev B");
+ assert.equal(j.state,"review");assert(f.team().paused);
+ await f.act("resolve",{job:j.id,outcome:"accept",user_requested:true,expected_head_seq:f.history().at(-1).seq,
+   evidence:"confirmed actual document",receipt:proofOf(unit)});
+ assert.equal(f.team().project_work.recent[0].source,"worker");
+ assert.equal(f.calls.length,1);
+});
+test("work native handoffs include the right contract plus only public, identified predecessor evidence",async t=>{
+ const f=await nativeBoard(t);
+ const mode=async(action,fields={})=>f.rpc("team_mode",{action,room:sid,user_requested:true,revision:f.store.teamState(sid).revision,...fields});
+ await mode("brief",{brief:briefOf()});
+ const a=unitOf("sheet","audited input",{cells:"C10"}),b=unitOf("slides","board", {span:{start:2,end:3}});
+ const member={name:"Quill",group:"Delivery",brief:"start",summary:"审计",unit:a,next_steps:[{text:"present",summary:"制作幻灯片",unit:b}]};
+ const plan=await f.rpc("swarm",{action:"add",user_requested:true,members:[member]});
+ const arg=plan.native_actions[0].arguments;
+ assert(arg.message.includes("共享任务书 v1")&&arg.message.includes("C10")&&arg.message.includes("核对值"));
+ const k=arg.task_name;f.fixtures.list=[f.record(k)];
+ f.fixtures.turns=[f.final("start","[swarm:"+k+"] done ready\n交付 "+JSON.stringify(proofOf(a)))];
+ const next=await f.sync(),action=next.native_actions[0];
+ assert.equal(action.arguments.target,"/root/"+k);
+ assert(action.arguments.message.includes("放映检查"));assert(action.arguments.message.includes("audited input rev B"));
+ f.fixtures.turns.push(f.final("finish","[swarm:"+k+"_"+action.seq+"] done final\n交付 "+JSON.stringify(proofOf(b))));
+ const end=await f.sync();
+ assert.equal(end.completed,2);assert.equal(end.project_work.delivered,2);
+ assert.equal(end.roster[1].work_item.last.unit.target,"board");
+ assert.equal((await f.sync()).project_work.delivered,2);
+ assert(f.calls.every(c=>c.method==="thread/read"||c.method==="thread/list"));
+});
+test("work rejects duplicate initial mutations and stale baselines before allocating any native name",async t=>{
+ const f=await nativeBoard(t);
+ const a=unitOf("software","parser",{effect:"change",part:"lexer"});
+ const row={name:"Ira",group:"parser",brief:"one",unit:a};
+ const add=(members)=>f.rpc("swarm",{action:"add",user_requested:true,members});
+ await assert.rejects(add([row,{...row,name:"June",unit:{...a,target:"PARSER"}}]),/WORK_CONFLICT/);
+ await assert.rejects(add([{...row,unit:{...a,base:5}}]),/WORK_BASE/);
+ assert.equal(f.store.teamState(sid).nativePending,undefined);assert.equal(f.calls.length,0);
+ const ok=await add([row,{...row,name:"Ivy",unit:{...a,part:"tree"}}]);assert.equal(ok.native_actions.length,2);
+});
+test("work ledger retains original job, user-visible proof and owner across queue compaction",async t=>{
+ const f=await boardTeam(t,1);
+ for(let i=0;i<28;i++){
+  const unit=unitOf("office","ticket "+i);
+  await f.act("assign",{tasks:[{member:"member1",text:"inspect",unit}]});await postWork(f,1,proofOf(unit));
+ }
+ assert.equal(f.store.teamState(sid).jobs.length,24);
+ const first=await f.rpc("team_mode",{action:"handover",room:sid});
+ assert.equal(first.history_total,28);assert.equal(first.history.length,25);
+ const more=await f.rpc("team_mode",{action:"handover",room:sid,offset:first.next_offset});
+ assert.equal(more.history.length,3);assert.equal(more.history.at(-1).receipt.artifact,"ticket 0 rev B");
+ assert.equal(more.history.at(-1).owner,f.get(1).instanceId);
+});
+
+test("work scoped instructions leave unrelated in-flight domains valid and preserve the previous scope",async t=>{
+ const f=await resident(t,2);
+ const a=unitOf("data","counts"),b=unitOf("slides","presentation");
+ await f.act("brief",{user_requested:true,brief:briefOf()});
+ await f.act("assign",{tasks:[{member:"member1",text:"counts",unit:a},{member:"member2",text:"page",unit:b}]});
+ await waitFor(()=>f.get(1).activeTurnId&&f.get(2).activeTurnId);
+ await f.act("brief",{user_requested:true,brief:{rules:[{key:"底色",value:"深色",area:"slides"}]}});
+ const shared=f.team().project_work.brief;
+ assert(!instruction(shared,a).includes("底色"));assert(instruction(shared,b).includes("底色=深色"));
+ assert.equal(updateBrief(shared,{rules:[{key:"底色",value:"白色"}]}).rules.at(-1).area,"slides");
+ await postWork(f,1,proofOf(a));await postWork(f,2,proofOf(b));
+ assert.equal(f.team().completed,1);assert.equal(f.team().project_work.recent[0].brief,1);
+ assert.equal(f.team().tasks[0].owner,"member2");assert.match(f.team().tasks[0].issue,/任务书/);
+});
+test("work a check that overlapped a newly delivered change is held for revalidation",async t=>{
+ const f=await resident(t,2);
+ const check=unitOf("document","Q4",{part:"copy"}),edit={...check,effect:"change"};
+ await f.act("assign",{tasks:[{member:"member1",text:"check",unit:check},{member:"member2",text:"revise",unit:edit}]});
+ await waitFor(()=>f.get(1).activeTurnId&&f.get(2).activeTurnId);
+ await postWork(f,2,proofOf(edit));await postWork(f,1,proofOf(check));
+ assert.equal(f.team().completed,1);assert.match(f.team().tasks[0].issue,/基线/);
 });

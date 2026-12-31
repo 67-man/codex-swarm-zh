@@ -127,6 +127,21 @@
   #sw-team .tm-warning svg{flex:none;width:14px;height:14px;stroke:currentColor;stroke-width:1.35;stroke-linecap:round;fill:none}
   #sw-team .tm-note{color:var(--hint);overflow-wrap:anywhere;padding-top:3px}
   #sw-team .tm-empty{margin-right:auto}
+  #sw-team .tm-work{font-size:11px;margin-top:3px;min-width:0;max-width:100%;overflow-wrap:anywhere}
+  #sw-team .tm-work>summary{display:flex;gap:6px;letter-spacing:normal;padding:4px 5px;color:var(--hint);font-weight:500}
+  #sw-team .tm-work>summary:before{content:"";border:solid currentColor;border-width:0 1.4px 1.4px 0;padding:2px;transform:rotate(-45deg);flex:none}
+  #sw-team .tm-work[open]>summary:before{transform:rotate(45deg);margin-top:-2px}
+  #sw-team .tm-work>summary strong{color:var(--ink);font-weight:600}
+  #sw-team .tm-work-area{flex:1;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  #sw-team .tm-work-count{font-variant-numeric:tabular-nums;flex:none}
+  #sw-team .tm-work-count[data-pending=yes]{color:light-dark(#935107,#f5bc72)}
+  #sw-team .tm-work-body{background:var(--wash);border-radius:9px;padding:5px 9px;margin:3px 0 5px;max-height:min(28vh,206px);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+  #sw-team .tm-work-row{display:grid;grid-template-columns:minmax(0,24%) minmax(0,1fr);gap:7px;padding:5px 0;line-height:1.55;white-space:normal}
+  #sw-team .tm-work-row+.tm-work-row{border-top:1px solid var(--rule)}
+  #sw-team .tm-work-row>span:first-child{color:var(--hint)}
+  #sw-team .tm-work-row>span:last-child{white-space:pre-line}
+  #sw-team .tm-work-row[data-issue=yes]>span:first-child{color:light-dark(#935107,#f5bc72)}
+  @container (max-width:206px){#sw-team .tm-work-row{grid-template-columns:minmax(0,1fr);gap:0}#sw-team .tm-work-count{max-width:45%;overflow:hidden;text-overflow:ellipsis}}
   @container (min-width:650px){
     #sw-team .tm-names.tm-four{grid-template-columns:minmax(182px,1.12fr) repeat(3,minmax(0,1fr))}
     #sw-team .tm-four .tm-task{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
@@ -163,6 +178,56 @@
   function btn(text,action,cls=""){
     const b=el("button",cls,text); b.type="button";
     b.addEventListener("click",action);return b;
+  }
+  function labelUnit(unit){
+    if(!unit)return "";
+    return unit.target+(unit.cells?"!"+unit.cells:"")+(unit.span?" ["+unit.span.start+"–"+unit.span.end+"]":"")+
+      (unit.part?" · "+unit.part:"");
+  }
+  function summarizeReceipt(r){
+    const proof=r?.receipt;if(!proof)return [];
+    const state={report:"成员自报",coordinator:"协调者复核",user:"用户已确认"}[r.decision];
+    return [labelUnit(r.unit),[r.source==="coordinator"?"协调者补完":null,state,r.brief?"任务书 v"+r.brief:null,"#"+r.reply].filter(Boolean).join(" · "),
+      proof.artifact,proof.before&&proof.after?proof.before+" → "+proof.after:null,
+      ...Object.entries(proof.checks||{}).map(([name,value])=>name+" · "+value),r.evidence].filter(Boolean);
+  }
+  window.SwarmWork=Object.freeze({labelUnit,summarizeReceipt});
+  function projectBrief(d,visible,prior){
+    const p=d.team?.project_work;
+    if(!p)return;
+    const b=p.brief,box=el("details","tm-work"),summary=el("summary","");
+    box.dataset.room=d.room;box.open=!!prior?.open;
+    const area=el("span","tm-work-area",p.areas.map(a=>a.label).join(" · "));
+    area.title=area.textContent;
+    const count=el("span","tm-work-count",p.review?p.review+" 待验":p.delivered+" 已交付");
+    count.dataset.pending=p.review?"yes":"no";
+    summary.append(el("strong","",b?"任务书 v"+b.version:"成果"),area,count);
+    const list=el("div","tm-work-body");
+    const row=(key,value,issue=false)=>{
+      const item=el("div","tm-work-row");item.dataset.issue=issue?"yes":"no";
+      item.append(el("span","",key),el("span","",value));list.append(item);
+    };
+    if(b){
+      row("目标",b.goal);row("验收",b.criteria);
+      if(p.areas.length>1)row("领域",area.textContent);
+      for(const r of b.rules)row(r.key,(r.area?(p.areas.find(a=>a.id===r.area)?.label||r.area)+" · ":"")+r.value);
+      if(b.version>1)row("本次更新",b.changes.at(-1).updated.join("、"));
+    }
+    const names=new Map(visible.map(m=>[m.instance_id,m.name]));
+    for(const m of visible){
+      const w=m.work_item;
+      if(!w||m.name==="coordinator")continue;
+      const pieces=[w.stage,labelUnit(w.unit),w.reason,w.next&&"下一项 · "+w.next.summary].filter(Boolean);
+      if(pieces.length)row(m.name,pieces.join("\n"),!!w.report||w.stage==="受阻"||w.stage==="交付待验");
+    }
+    for(const r of [...p.recent].reverse()){
+      if(selected&&!names.has(r.owner))continue;
+      const name=names.get(r.owner)||r.owner.split("#")[0];
+      row(name+" · T"+r.job,summarizeReceipt(r).join("\n"));
+    }
+    if(!list.children.length)row("进度","等待第一项交付");
+    box.append(summary,list);root.append(box);
+    if(prior?.open)list.scrollTop=prior.scroll;
   }
   let folded=false,selected="",detail="",previous="",lastRoom="",root=null,status="",lastRevision;
   const menu=()=>root?.querySelector(".tm-menu[open]");
@@ -243,7 +308,7 @@
     // never changes the count, posts a message, or starts an extra turn.
     const workerCount=people.filter(m=>m.name!=="coordinator"&&m.status!=="retired").length;
     const warning=disabled||d.empty||workerCount<=3?"":"已有 "+workerCount+" 名 worker，并行工作可能加快额度消耗。";
-    const mark=JSON.stringify([d.room,disabled,d.empty,warning,d.title,d.worker_mode,team?.worker_mode,team?.pending_native,d.native_sync_issue,d.profile_editor,team?.team_name,team?.group_label,team?.revision,team?.paused,team?.groups,people,
+    const mark=JSON.stringify([d.room,disabled,d.empty,warning,d.title,d.worker_mode,team?.worker_mode,team?.pending_native,team?.project_work,d.native_sync_issue,d.profile_editor,team?.team_name,team?.group_label,team?.revision,team?.paused,team?.groups,people,
       members.map(m=>[m.name,m.effort,m.reported_effort,m.model]),folded,selected,detail,status,!!window.SwarmHive?.beeSrc]);
     if(previous===mark)return;
     previous=mark;
@@ -260,6 +325,8 @@
     const restore=root.querySelector(".tm-names")?.scrollTop||0;
     const top=el("div","tm-top");
     const prior=root.querySelector(".tm-warning");
+    const oldWork=root.querySelector(".tm-work");
+    const workView=oldWork?.dataset.room===d.room?{open:oldWork.open,scroll:oldWork.querySelector(".tm-work-body")?.scrollTop||0}:null;
     root.replaceChildren(top);
     modeSwitch(d,change,ask);
     if(warning){
@@ -316,6 +383,7 @@
       }
     }
     if(status){const msg=el("div","tm-note",status);msg.setAttribute("role","status");root.append(msg)}
+    if(!folded&&team?.project_work)projectBrief(d,visible,workView);
     if(folded||!visible.length)return;
     const grid=el("div","tm-names "+(["","tm-single","tm-pair","tm-three","tm-four"][visible.length]||""));
     let lines=null;
@@ -323,7 +391,7 @@
       const model=members.find(x=>x.name===m.name)??m;
       const address=m.name,id=m.instance_id;
       const state=disabled?"closed":m.state;
-      const statusText=({standby:"待命",working:"工作中",blocked:"受阻",review:"待核对",queued:"已安排",closed:"已归档"})[state]||"待命";
+      const statusText=(!disabled&&m.work_item?.stage)||({standby:"待命",working:"工作中",blocked:"受阻",review:"待核对",queued:"已安排",closed:"已归档"})[state]||"待命";
       const task=window.SwarmProfile?.activity({...model,...m},d)||(m.task===d.title&&address==="coordinator"?m.responsibility||"分工、整合与验收":
         m.task&&m.task!==model.workspace?m.task:m.responsibility)||"等待分工";
       const card=btn("",()=>{if(window.SwarmProfile&&d.profile_editor){window.SwarmProfile.open(address);return}detail=detail===id?"":id;refresh();

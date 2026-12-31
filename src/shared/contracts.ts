@@ -232,7 +232,8 @@ export interface MonitorAlertRecord {
 
 export interface SwarmAddMemberSpec {
   summary?:string;
-  next_steps?:Array<{summary:string;text:string}>;
+  unit?:import("./work.js").WorkUnit;
+  next_steps?:import("./work.js").NextWork[];
   name: string;
   group: string | null;
   verifier?: boolean;

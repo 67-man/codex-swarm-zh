@@ -1,4 +1,5 @@
 import {z} from "zod/v4";
+import type {Brief,NextWork,Receipt,WorkRecord} from "./work.js";
 
 // Creative decisions belong to the coordinator. The store only validates and persists them.
 export const teamName=z.string().trim().min(1).max(36).regex(/^[^\p{Cc}\p{Cf}]+$/u);
@@ -6,11 +7,11 @@ export const groupName=z.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
 export const groupLabel=z.string().trim().max(16).regex(/^[^\p{Cc}\p{Cf}]*$/u);
 export const workerMode=z.enum(["native","independent"]);
 export type WorkerMode=z.infer<typeof workerMode>;
-export type TeamIdentity = {name:string;groupLabel?:string;workerMode?:WorkerMode};
-export type NativePlan={
+export type TeamIdentity = {name:string;groupLabel?:string;workerMode?:WorkerMode;brief?:Brief};
+export type NativePlan=WorkRecord & {
   task:string; name:string; key:string; group:string|null; brief:string; summary?:string;
   model?:string; effort?:import("./contracts.js").EffortLevel; verifier?:boolean;
-  next?:Array<{summary:string;text:string}>; created:number; owned:string[];
+  next?:NextWork[]; created:number; owned:string[];
 };
 export type NativeWorker={
   task:string; path:string; hostName?:string; brief:number; lastTurn?:string; waitingForReport?:boolean;
@@ -21,7 +22,7 @@ export type NativeWorker={
 export const modeOf=(s:TeamState)=>s.workerMode??"independent";
 
 // Assignments are bound to instance IDs, never to reusable display aliases.
-export interface TeamJob {
+export interface TeamJob extends WorkRecord {
   id: number;
   owner: string;
   text: string;
@@ -41,6 +42,8 @@ export interface TeamJob {
 }
 
 export interface TeamState {
+  brief?:Brief;
+  receipts?:Receipt[];
   checkpoint?:{outcome:"complete"|"blocked";evidence:string;head:number;at:number};
   workerMode?:WorkerMode;
   nativePending?:NativePlan[];
@@ -62,7 +65,7 @@ export interface TeamState {
 }
 
 export const newTeam = (identity:TeamIdentity): TeamState => ({
-  workerMode:identity.workerMode??"native",
+  workerMode:identity.workerMode??"native",brief:identity.brief,
   teamName:teamName.parse(identity.name), groupLabel:groupLabel.parse(identity.groupLabel??""),
   revision: 1, startedAt: Date.now(), paused: false, groups: [], names: {}, roles: {},
   jobs: [], nextId: 1, completed: 0

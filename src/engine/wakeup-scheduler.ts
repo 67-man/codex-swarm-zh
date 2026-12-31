@@ -2,6 +2,7 @@
 import { AUTH_CODE, AUTH_NOTICE, authBlocked, authException, authStop, authError } from "../shared/worker-auth.js";
 import { EventEmitter } from "node:events";
 import type {Coordination} from "./coordination.js";
+import {instruction} from "../shared/work.js";
 import { COORDINATOR_INSTANCE_ID, COORDINATOR_LOGICAL_NAME } from "../shared/constants.js";
 import type {
   BoardMessageRecord,
@@ -828,6 +829,9 @@ export class WakeupScheduler {
           ? this.store.getMemberByInstanceId(swarmId, member.parentInstanceId)?.logicalName
           : undefined) ?? COORDINATOR_LOGICAL_NAME;
 
+      // Send the current contract to its recipient, not to everyone's feed.
+      const team=this.store.teamState(swarmId);
+      const assignment=team?.jobs.find(j=>j.owner===instanceId&&j.state==="running"&&pending.some(p=>p.seq===j.seq));
       const prompt = formatWakeupPrompt(
         member.instanceId,
         member.logicalName,
@@ -836,7 +840,7 @@ export class WakeupScheduler {
         pending,
         otherUnread,
         (seq) => this.store.getFullBrief(swarmId, seq)
-      )+(member.profile?.name?"\nYour current public handle is @"+member.profile.name+". Your existing thread and original address remain valid.":"");
+      )+instruction(team?.brief,assignment?.unit,assignment?.baseVersion)+(member.profile?.name?"\nYour current public handle is @"+member.profile.name+". Your existing thread and original address remain valid.":"");
 
       this.turnStartDeliveredSeq.set(key, sinceCursor);
       this.sentThrough.set(key,maxSeq);

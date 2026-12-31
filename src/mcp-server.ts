@@ -237,7 +237,8 @@ export async function startSwarmMcpServer(
               send({id,result:panel.guard(context,params.arguments)});
               break;
             }
-            if(params.name!=="team_context")panel.bindHost(context?.threadId);
+            const catalog=params.name==="team_mode"&&(params.arguments as {action?:unknown})?.action==="guide";
+            if(params.name!=="team_context"&&!catalog)panel.bindHost(context?.threadId);
             const progressToken = context?.progressToken;
             let progressStep = 0;
             const special=await panel.special(params.name,params.arguments??{});

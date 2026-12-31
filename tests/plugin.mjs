@@ -37,6 +37,12 @@ try{
   assert.equal(panel.mimeType,"text/html;profile=mcp-app");
   assert(panel.text.includes("SwarmNetwork")&&panel.text.includes("SwarmPlane")&&panel.text.includes("团队关系图"));
   assert(panel.text.includes("ui/initialize")&&panel.text.includes("消息板")&&panel.text.includes("view_state"));
+  const catalog=(await tool("team_mode",{action:"guide"})).structuredContent;
+  assert(catalog.areas.some(g=>g.id==="software"));
+  assert(catalog.areas.some(g=>g.id==="sheet"));
+  assert(catalog.areas.some(g=>g.id==="office"));
+  assert(catalog.custom);
+  assert(panel.text.includes("tm-work-body")&&panel.text.includes("SwarmWork"));
   const start={project,title:"本机测试",model:"fixture"};
   const props=tools.find(t=>t.name==="swarm").inputSchema.properties;
   assert(!props.n&&!props.tasks&&!props.brief);
@@ -62,6 +68,13 @@ try{
   assert.deepEqual((await tool("team_context",{session_id:"fixture-stdio-host"})).structuredContent,{});
   console.log("PASS explicit use only · no prompt hook context · supplied names and groups required");
   assert(room);assert.equal((await tool("panel_status")).structuredContent.ready,false);
+  const firstWork=(await tool("team_mode",{action:"brief",room,revision:board.team.revision,user_requested:true,
+    brief:{areas:["office","product"],goal:"核对一份项目记录",criteria:"每条结论附依据"}})).structuredContent;
+  assert.equal(firstWork.project_work.brief.version,1);
+  const plan=(await tool("team_mode",{action:"handover",room})).structuredContent;
+  assert.equal(plan.history_total,0);assert.equal(plan.revision,firstWork.revision);
+  assert.equal((await tool("team_board")).structuredContent.team.project_work.brief.version,1);
+  console.log("PASS work area catalog, versioned brief and a non-dispatching handover");
   const post=await tool("post_message",{kind:"discovery",text:"本机读写测试"});
   assert(!post.isError);
   assert.equal(JSON.parse((await tool("read_board",{since:0})).content[0].text).messages.at(-1).text,"本机读写测试");

@@ -9,7 +9,13 @@ import {isTerminalReviewConfirmation} from "./deterministic-monitor.js";
 
 // A parked worker is not necessarily a delivered worker. In particular an
 // explicit next_steps:[] disables the automatic check, not the need for evidence.
-export function missingReceipt(store:SwarmStore,m:MemberRecord){
+export function missingReceipt(store:SwarmStore,m:MemberRecord,team?:TeamState){
+  const substitute=team?.receipts?.findLast(r=>r.owner===m.instanceId&&r.source==="coordinator");
+  if(substitute&&substitute.reply>=m.lastDeliveredSeq&&substitute.reply>=(m.lastPostSeq??0)){
+    const pending=store.getPendingWakeMessages({swarmId:m.swarmId,instanceId:m.instanceId,role:"worker",
+      since:substitute.reply,mentionsOnly:true});
+    return pending.some(r=>r.senderInstanceId!=="system");
+  }
   if(!m.lastPostSeq||!m.lastCompletedTurnId)return true;
   const cursor=Math.max(m.waitSince,m.lastDeliveredSeq,m.lastReadSeq);
   return store.getPendingWakeMessages({swarmId:m.swarmId,instanceId:m.instanceId,role:"worker",
@@ -38,7 +44,7 @@ export function coordination(room:string, head:number, team:TeamState, roster:Me
     const busy=m.runState==="working"||!!m.activeTurnId||wakes.hasPendingWork(room,id);
     const action=native&&targets.has(native.path);
     const needsReview=native?.waitingForReport||jobs.some(j=>j.state==="review")||
-      (!action&&!busy&&!m.lastErrorCode&&!jobs.length&&missingReceipt(store,m));
+      (!action&&!busy&&!m.lastErrorCode&&!jobs.length&&missingReceipt(store,m,team));
     if(m.lastPostSeq)replies[name]=m.lastPostSeq;
     if(m.lastErrorCode)blocked.push(name);
     else if(busy)working.push(name);
@@ -53,14 +59,15 @@ export function coordination(room:string, head:number, team:TeamState, roster:Me
   const blockers=working.length||pending||active.length?[]:openBlockers(store,room);
   // An accepted dispatch only changes queued -> working. A wait must not
   // return until something is ready for the parent to handle.
-  const key=JSON.stringify([team.paused,team.closedAt,pending,team.completed,events,blockers,
+  const key=JSON.stringify([team.paused,team.closedAt,team.brief?.version,pending,team.completed,events,blockers,
     active.map(j=>[j.id,j.seq,j.state])]);
   const open=working.length+blocked.length+review.length+queued.length+pending+active.length+targets.size+blockers.length;
   const stage=team.closedAt?"closed":team.paused?"paused":pending?"verify_native":targets.size?"relay_native":
     review.length?"review":blocked.length||blockers.length?"blocked":working.length?"working":queued.length||active.length?"check_queue":
     !members.length?"empty":team.checkpoint?.head===head&&team.checkpoint.outcome==="complete"?"complete":"reassign_or_verify";
   return {key,deliveries:JSON.stringify(deliveries),summary:{room,revision:team.revision,head_seq:head,stage,working,available,queued,review,
-    blocked,open_blockers:blockers,last_worker_posts:replies,unconfirmed_native:pending,ready_native:targets.size,
+    blocked,open_blockers:blockers,last_worker_posts:replies,brief_version:team.brief?.version,
+    review_reasons:active.filter(j=>j.unit&&j.state==="review").map(j=>({job:j.id,reason:j.issue})),unconfirmed_native:pending,ready_native:targets.size,
     unfinished:active.length,can_confirm:!open&&!!members.length&&!team.paused&&!team.closedAt}};
 }
 export type Coordination=ReturnType<typeof coordination>;
@@ -83,7 +90,7 @@ export function guidance(info:Coordination) {
     case "blocked":return "存在阻碍。检查 blocked 和 open_blockers，核实解决后用 done 引用原 blocker 的 #序号。保留原线程，推进其他工作，不自动重试认证或额度错误。";
     case "working":return (d.available.length?inspect:"")+"还有成员在工作。继续自己的部分，空下来用 swarm_wait(wait_until=progress) 等下一份交付，谁先交先处理谁。";
     case "check_queue":return "仍有待交接任务。查 team_mode(status) 的依赖、回执与错误，不要空等或重复派工。";
-    case "reassign_or_verify":return inspect+"全员待命不代表目标完成。已经验收才用 team_mode(checkpoint, outcome=complete) 记录依据，保留团队。";
+    case "reassign_or_verify":return "原成员可接手。"+inspect+"全员待命不代表目标完成。已经验收才用 team_mode(checkpoint, outcome=complete) 记录依据，保留团队。";
     case "complete":return "已登记本次总目标验收，保留原队待命。";
     case "paused":return "已暂停，等用户明确要求恢复。";
     case "closed":return "已关闭，历史只读。";
