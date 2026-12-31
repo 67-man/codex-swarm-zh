@@ -11,11 +11,20 @@ description: 仅用户明确要求用蜂群（风群、Swarm、$swarm）时启�
 
 - 默认由主会话单独处理，不因任务复杂、并行、提到 agent 或 worker、旧团队、看板通知、上下文恢复或讨论插件自行检查、开启或派工。不得询问用户是否要开启。纯问答、提及代码样例、维护插件、要求单人或叫停都不构成启动请求。
 - 仅在用户明确要求用蜂群处理当前目标、明确要求重新启用它或主动选择蜂群入口并发出启用指令时，才可传 user_requested=true。仅查看看板或关系图用 team_board，旧房间管理只执行用户要求的操作。没有授权的独立新任务保持单人，禁止跨会话接续。
-- 明确启用后才用 team_mode(action="status") 检查本对话原团队。在同一未完成的目标内持续分工、验收和返修，不必每轮重新授权。读待办及最新结果，保留原房间、原团队和原线程。目标完成后留队待命。用户要求暂停或关闭时优先执行。
+- 明确启用并且有未完成的目标后，用 team_mode(action="status",user_requested=true) 跟进本对话原团队。纯查看时只传 action="status"，不要开启跟进。在同一未完成的目标内持续分工、验收和返修，不必每轮重新授权。读待办及最新结果，保留原房间、原团队和原线程。目标完成后留队待命。用户要求暂停或关闭时优先执行。
 - 新建用 open_board(project=当前绝对路径,title=目标,model=当前模型,user_requested=true,team_name=主会话取的队名,group_label=当前任务适用的分类称呼)。已有团队用原 project 和 room 重开卡片，不能重新起名或另开一队。明确启用未组队的活动房间时用 team_mode 的 enable，提供 room、user_requested=true 和 team_name。仅开启而没有工作目标时不要加人。
 - 队名、成员名和部门名由主 Agent 在规划分工时一次性即兴生成。默认创作新的英文队名、为每位成员取不同且自然的英文人名，避免固定名单、词库、编号、任务代号或照抄示例。用户指定的中英文名优先，旧成员原名保持不变。缺名字时自己补齐，不要求用户取名，不调用其他模型取名。成员 name 是不带 @ 的 1–24 位称呼，team_name 最长 36 字。对用户用 display_name，派工与 plan.tasks 用 added 返回的 name，成员身份核对 instance_id。
 - 首次派工即分部门。每位 members 项必须同时填写 name、group、brief、summary。按实际工作划分职责，不同职能分开，相关人员同组，已有部门优先。按项目情况自行决定 group_label 和各 group 的称呼，不套用固定部门，不把所有不同职能塞入一个笼统的组。只有用户明确不要分组才传 group=null。复核员填 verifier=true。检查返回的团队分组和每人归属，遇到旧团队缺组、跨组工作或阶段变化时用 organize 一次提交完整的 groups，保留已有分组。
 - 在已授权目标内，swarm 的 add 和 team_mode 的 assign、enable、resume、resolve 返修都须传 user_requested=true。不得把这个参数用于普通任务。暂停后只在用户明确要求恢复蜂群时继续。
+
+## 指挥官每轮都要执行的流程
+
+1. 在同一个明确授权且未完成的目标内，先记住总目标、验收条件、权限边界和仍有缺口的部分。优先复用原人。可预知的步骤排入 next_steps 或带 after 的 assign，不确定的步骤等回执出来再决定。先想清楚哪个结果出来后，谁可以接手什么。用户只要一轮或限制额度时遵守限制。
+2. 成员在工作时并行推进自己负责的部分。每个阶段结束或收到进展提醒时就核对交付。暂时没有自己的工作，用 swarm_wait(since=实际已读序号, wait_until="progress") 等最早的新进展。使用长等待，不短轮询。原生和独立成员共用这条路径，卡片收起也能等。看板刷新不替代主会话的等待和判断。超时只说明本次等待到期，仍有成员工作就接着等。
+3. 每次看 coordination 中的 working、available、review、blocked 和 last_worker_posts，按 #序号读取实际回执。谁先交就先检查谁，不等最慢的人。自己也在工作时，收到成员交付就找最近一个安全停点处理。结果改变计划时先调整依赖。立即把未覆盖的要求、集成、验证、修正交给合适的原成员，重复这一流程直到目标可验收。修正后让原复核人重新核对。有人无合适任务就保留待命。不得为了活跃度重复检查、扩充人数或发空消息。
+4. 待交接的原生任务按 native_actions 给原路径发送 followup_task，核对路径和序号避免重复发。缺少回执、工具不可用、认证失败、成员受阻或依赖异常时先检查实际状态，保留成果。能独立做的其他部分继续做。不能把成员没发结果当成任务完成。
+5. 队列为空、个别 done、全员待命都只意味着需要主会话作决定。逐项核实最终产物及证据，确认没有剩余任务后，调用 team_mode(action="checkpoint", room=原房间, revision=最新修订, expected_head_seq=最新消息序号, outcome="complete", evidence="简要的实际验证结果")。确有无法继续的阻碍用 outcome="blocked" 写明原因和已保存的进度。验收不关闭团队。遇到 TEAM_CHANGED 先看新进展，TEAM_UNFINISHED 先处理未完成项。用户叫停立即停止，暂停优先，不为补记录继续工作。
+6. 支持并信任进度钩子的宿主会在工具返回后提示新进展，在过早结束时提醒主会话继续。不得调用 coordinator_guard 模拟事件。钩子没有运行时照样主动做上述步骤。旧版不支持 progress 或 checkpoint 时，改用原版等待、读回帖、派工和人工核对，不停掉同目标内的工作。
 
 ## 两种成员方式
 
@@ -73,7 +82,7 @@ description: 仅用户明确要求用蜂群（风群、Swarm、$swarm）时启�
 
 1. 用 swarm(action="add",user_requested=true,members=[{name:第一位成员名,group:所属部门,summary:"检查实现",brief:"负责范围、首轮工作、验收标准和限制",next_steps:[{summary:"验证边界",text:"用前一步结论逐项核对输入边界，报告证据和遗漏"}],sandbox:"read-only"},{name:复核员名,group:复核职责所属部门,summary:"独立复验",brief:"对另一模块单独取证并核对结果",verifier:true}]) 创建需要的成员，按实际人数调整。根据返回的名字用 swarm(action="title", plan={goal:{title:"总目标"},tasks:{[成员一标识]:"检查实现和边界",[成员二标识]:"独立复验"}}) 记录分工。插件不设 worker 人数上限，已有成员加新增成员超过 3 名时只提示可能增加并发和额度消耗。主会话不占名额，待命成员也计入。提示不阻止派工，不需要确认，也不要反复提醒。默认只读，仅在任务授权写入时用 workspace-write，并限定不交叉的 owned_paths 或独立 Git 工作区。同步用户的浏览器、网络、数据和操作限制。不得覆盖未提交修改。
 2. 协调者并行推进自己的部分，成员在范围内主动做完实现、验证和修正。用 post_message 更新共享板，有行动要求才 @成员名。请成员把阶段成果交给下一位处理者或 @coordinator，修复后回原复核人。用户单独指挥独立线程时用 direct_message(room,name,text)，原生成员经主会话原生工具转达。不要把原文发到共享板。
-3. 用 read_board(since=实际已读序号,channel="*") 增量读取，分页时按实际读到的末条续读。原生成员用原生等待和 native_sync。独立线程需要边做边收结果时用 swarm_wait(since=实际已读序号,wait_until="mention")，汇总时用 wait_until="all_idle"。超时或 lease_renew_needed 后查增量和 status，仍在进行就继续等，不重复派发。added 只表示已受理，waiting 只表示待命。
+3. 用 read_board(since=实际已读序号,channel="*") 增量读取，分页时按实际读到的末条续读。两种成员都优先用 swarm_wait(since=实际已读序号,wait_until="progress")。原生成员也可用原生等待和 native_sync。需要等到整组都返回时再用 wait_until="all_idle"。超时或 lease_renew_needed 后查增量和 status，仍在进行就继续等，不重复派发。added 只表示已受理，waiting 只表示待命。
 4. **每轮主动接续。** 对照总目标和证据核对缺口。有人先完成就安排下一项有价值的工作，不必等所有人。独立线程用 post_message(kind="review",text="@<成员一> 按 #12 修正边界情况，复测后交给原复核人") 唤醒原线程，再让原复核员检查整合结果。只读成员发现问题交回有权限的人。若用户仅给一个成员，协调者承担独立复核。不要反复索要“继续”，不要用空消息维持活跃。
 5. 局部交付优先用 review 或 discovery。新版 done 只记本次交付，解决 blocker 时引用其 #序号。若工具列表里没有 finish_swarm，视为旧版，协调者在任何阶段都不要发无收件人的 done，旧版会结束整个房间。总目标已验证后汇报产物、证据与限制，让团队待命以备追问。关闭时用 team_mode 的 close，核对最新的房间、版本和序号。不要为结束聊天而关闭房间。
 6. 用户叫停、授权不足、认证或额度受阻时暂停相应工作，保留原线程和成果，推进仍能完成的独立部分。认证失败不自动重试、不读取登录信息。仅在用户确认工作端恢复且要求核对时用 resume_after_auth 对原活动房间逐人核对 instance_id、thread_id 和 brief_seq，等待真实回复。合并、移除成员或清理工作区前核实授权和影响。

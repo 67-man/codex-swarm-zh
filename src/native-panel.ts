@@ -7,6 +7,7 @@ import {randomUUID} from "node:crypto";
 import {loadPanel} from "./panel-resource.js";
 import {z} from "zod/v4";
 import {modeOf,workerMode,type WorkerMode} from "./shared/team.js";
+import {CoordinatorTurn,guidance,type HostMeta} from "./engine/coordination.js";
 import {parseSwarmToolInput} from "./mcp/tool-schemas.js";
 import {effortLevels} from "./shared/effort.js";
 import type {SwarmStore} from "./store/swarm-store.js";
@@ -16,7 +17,7 @@ import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engin
 import {memberLabel,matchesMember} from "./shared/worker-name.js";
 import {onRoster,workerCount,workerPolicy} from "./shared/worker-count.js";
 const teamBoardInput=z.strictObject({view:z.literal("network").optional()});
-const uri="ui://swarm-zh/v0.2.0-beta.12/board.html",mimeType="text/html;profile=mcp-app";
+const uri="ui://swarm-zh/v0.2.0-beta.13/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
@@ -64,7 +65,11 @@ const recovery=z.strictObject({
   thread_id:z.string().min(1).max(144),brief_seq:z.number().int().positive(),
   worker_auth_restored:z.literal(true)
 });
+const guardInput=z.strictObject({session_id:z.string().min(1).max(144),turn_id:z.string().min(1).max(144),
+  event:z.enum(["Stop","PostToolUse"]),stop_hook_active:z.boolean().optional()});
 const tools=[
+ {name:"coordinator_guard",description:"仅限 Codex 的任务进度和结束事件。不启动团队、不接管对话、不派工。",inputSchema:schema(guardInput),
+   annotations:{readOnlyHint:true,openWorldHint:false},_meta:appOnly},
  {name:"set_worker_mode",description:"仅切换新成员的来源，不创建、重派或迁移现有成员。",inputSchema:schema(switchMode),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},_meta:appOnly},
  {name:"native_sync",title:"同步原生子智能体",description:"仅在用户已开启蜂群时同步本对话的原生子智能体。swarm.add 返回 awaiting_native_spawn 后主会话先执行 native_actions 的 spawn_agent。后续按返回的 followup_task 接续。必须核实原路径，不重复启动，不自动切换。",inputSchema:schema(syncNative),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
  {name:"member_models",description:"只读查询本工作端可选模型及思考强度。",inputSchema:schema(memberModels),annotations:{readOnlyHint:true,openWorldHint:false},_meta:appOnly},
@@ -75,7 +80,7 @@ const tools=[
   annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"team_board",title:"蜂群 · 团队看板",description:"打开本对话的团队侧栏。要直接看关系图时传 view=network。无需 room，不创建或派发成员。",
   inputSchema:schema(teamBoardInput),annotations:{readOnlyHint:true,openWorldHint:false},_meta:teamMeta},
- {name:"team_mode",title:"持续团队",description:"除用户明确要求查看和管理外，只在明确启用的蜂群目标内使用。禁止自动检查、启动或派工。enable、resume、assign、返修须传 user_requested=true。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
+ {name:"team_mode",title:"持续团队",description:"仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"finish_swarm",description:"仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。",inputSchema:schema(finish),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
  {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
@@ -118,7 +123,28 @@ export class NativePanel{
    this.select(bound.swarmId,bound.cwd);
  }
  private select(id:string,project:string) {
+   if(id!==this.active)this.nativeIssue="";
    this.active=id; this.project=project; this.lastRoom=id; this.allowed.set(id,project);
+ }
+ private coordinatorTurn=new CoordinatorTurn();
+ // Must run before bindHost. An unrelated hook must not claim or even inspect an existing team.
+ guard(meta:HostMeta|undefined,raw:unknown){
+   const id=this.active;
+   if(!id||id!==this.lastRoom)return result({});
+   const response=this.coordinatorTurn.check(meta,this.thread,id,raw,
+     ()=>this.store.ownsTeam(id,this.bridge)?this.lifecycle.progress(id):undefined,
+     ()=>{
+       if(this.lifecycle.nativeAgents.needsSync(id)){
+         void this.lifecycle.nativeAgents.sync(this.context(id),true)
+           .then(()=>{this.nativeIssue=""}).catch(()=>{this.nativeIssue="原生状态待核对，请在主会话同步。";});
+       }
+     });
+   return result(response);
+ }
+ dispatched(meta:HostMeta|undefined,name:string,raw:unknown){
+   if(name!=="swarm"&&name!=="team_mode"&&name!=="finish_swarm")return;
+   this.coordinatorTurn.record(meta,this.thread,this.active,name,raw,()=>
+     this.active===this.lastRoom&&this.store.ownsTeam(this.active,this.bridge)?this.lifecycle.progress(this.active):undefined);
  }
  private nativeIssue="";
  private context(id:string){
@@ -128,11 +154,14 @@ export class NativePanel{
  private summary(id:string) {
    const room=this.store.getSwarm(id)!;
    const team=this.lifecycle.teams.describeRoom(id);
+   const progress=this.lifecycle.progress(id);
    return {room:id,head_seq:room.headSeq,project:room.cwd,title:room.title,member_count:team?.roster.length,...team,
      ...workerCount(this.store.listMembers(id,{includeKilled:false})),
-     native_actions:team?.closed_at_ms?[]:this.lifecycle.nativeAgents.actions(id),
+     coordination:progress?.summary,
+     native_actions:team?.closed_at_ms||this.nativeIssue?[]:this.lifecycle.nativeAgents.actions(id),
      native_sync_issue:this.nativeIssue||undefined,
-     next_step:team?.closed_at_ms?"已关闭，保留历史。":this.lifecycle.nextStep(id)};
+     next_step:team?.closed_at_ms?"已关闭，保留历史。":this.nativeIssue?"先 native_sync 核对原生线程，保留进度，不重复派工。":
+       progress?guidance(progress):this.lifecycle.nextStep(id)};
  }
  resourceRead(u:unknown){
    if(u!==uri&&u!==teamUri)throw Error("Unknown panel");
@@ -275,13 +304,19 @@ export class NativePanel{
      if(args.action==="status"){
        const bound=this.thread?this.store.teamForThread(this.thread):null;
        if(!bound)return result({...workerPolicy,enabled:false,room:this.active||null,has_thread:!!this.thread,worker_mode:this.thread?this.store.workerPreference(this.thread):undefined});
-       if(bound.swarmId!==this.active)throw Error("TEAM_SCOPE: 当前连接与团队不匹配。");
+       if(bound.swarmId!==this.active||args.room&&args.room!==this.active)throw Error("TEAM_SCOPE: 当前连接与团队不匹配。");
+       if(args.user_requested&&this.active===this.lastRoom&&this.lifecycle.nativeAgents.needsSync(this.active)){
+         try{await this.lifecycle.nativeAgents.sync(this.context(this.active),true,true);this.nativeIssue="";}
+         catch{this.nativeIssue="原生状态待核对，请在主会话同步。";}
+       }
        return result(this.summary(bound.swarmId));
      }
      if(!this.thread || !this.active || args.room!==this.active || this.lastRoom!==this.active)
        throw Error("TEAM_SCOPE: 只能管理当前对话的活动房间。");
      if(args.action==="enable" || args.action==="resume" || args.action==="assign" ||
         (args.action==="resolve"&&args.outcome==="retry"))requireRequest(args.user_requested);
+     if(args.action==="checkpoint"&&args.outcome==="complete"&&this.nativeIssue)
+       throw Error("NATIVE_SYNC: 请先核对原生成员状态。");
      if(args.action==="enable"){
        const identity=this.store.teamState(this.active)?undefined:newIdentity(args,this.store.workerPreference(this.thread));
        this.lifecycle.teams.claim(this.active,this.thread,this.bridge,identity);

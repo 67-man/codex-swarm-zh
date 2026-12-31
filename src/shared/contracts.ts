@@ -369,7 +369,7 @@ export interface SwarmAddedMemberView {
   brief_seq: number;
 }
 
-export interface SwarmAddOutput {
+export interface SwarmAddOutput extends CoordinatorProgress {
   worker_count?:number;
   warning?:string;
   next_step?:string;
@@ -504,7 +504,7 @@ export interface PinnedBoardMessage {
 
 export type ReadBoardOutput = ReadBoardMessagesOutput | SwarmStatusOutput;
 
-export type SwarmWaitUntil = "mention" | "all_idle";
+export type SwarmWaitUntil = "mention" | "all_idle" | "progress";
 
 export interface SwarmWaitInput {
   since: number;
@@ -512,7 +512,13 @@ export interface SwarmWaitInput {
   wait_until?: SwarmWaitUntil;
 }
 
-export interface SwarmWaitWokenOutput {
+interface CoordinatorProgress {
+  coordination?:import("../engine/coordination.js").Coordination["summary"];
+  native_actions?:Array<Record<string,unknown>>;
+  native_sync_issue?:string;
+}
+
+export interface SwarmWaitWokenOutput extends CoordinatorProgress {
   status: "woken";
   next_step?: string;
   pending_members?: string[];
@@ -531,7 +537,7 @@ export interface SwarmWaitParkedOutput {
   directive: string;
 }
 
-export interface SwarmWaitLeaseRenewOutput {
+export interface SwarmWaitLeaseRenewOutput extends CoordinatorProgress {
   next_step?:string;
   status: "lease_renew_needed";
   head_seq: number;

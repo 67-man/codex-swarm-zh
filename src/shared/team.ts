@@ -41,6 +41,7 @@ export interface TeamJob {
 }
 
 export interface TeamState {
+  checkpoint?:{outcome:"complete"|"blocked";evidence:string;head:number;at:number};
   workerMode?:WorkerMode;
   nativePending?:NativePlan[];
   nativeWorkers?:Record<string,NativeWorker>;

@@ -1,0 +1,40 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^(Bash|apply_patch|mcp__swarm__(native_sync|panel_status|post_message|team_mode|swarm|read_board)|spawn_agent|followup_task|wait_agent|list_agents|collaboration[._]+(spawn_agent|followup_task|wait_agent|list_agents))$",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "swarm",
+            "tool": "coordinator_guard",
+            "timeout": 4,
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "event": "PostToolUse"
+            }
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "swarm",
+            "tool": "coordinator_guard",
+            "timeout": 4,
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "event": "Stop",
+              "stop_hook_active": "${stop_hook_active}"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

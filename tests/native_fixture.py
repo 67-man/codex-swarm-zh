@@ -194,6 +194,36 @@ trust_level = 'trusted'
             assert changed['worker_mode']=='native' and len(changed['board']['members'])==8
             assert all(any(x['agent_id']==m['thread_id'] and x['instance_id']==m['instance_id'] for x in old['members']) for m in done['roster'])
             print("PASS both worker engines in one board, no identity or group lost on reverse switch")
+            # No UI heartbeats, native_sync, or status poll while the two steps execute.
+            until(rootIdle,lambda t:t['turns'][-1]['status']=='completed')
+            queue=tool('team_mode',room=room,revision=changed['revision'],action='assign',user_requested=True,
+                tasks=[dict(member=person['name'],text="Check the result."),
+                       dict(member=person['name'],text="Integrate the prior receipt.",after=[1])])
+            step=queue['native_actions']
+            cursor=queue['head_seq']
+            for i in range(2):
+                assert len(step)==1 and step[0]['arguments']['target']==person['native_path']
+                api.release.clear()
+                run(step)
+                until(lambda:dict(n=len(api.children)),lambda v:v['n']>=8+i)
+                release=threading.Timer(1.1,api.release.set)
+                release.start()
+                try:
+                    result=tool('swarm_wait',since=cursor,wait_until="progress")
+                    assert result['status']=='woken' and not result.get("native_sync_issue")
+                    assert result['messages'] and result['messages'][-1]['kind']=='done', (i,result['coordination'])
+                    step=result['native_actions']
+                    cursor=result['head_seq']
+                    if not i:assert 'local evidence' in step[0]['arguments']['message']
+                finally:
+                    release.cancel();api.release.set()
+                until(rootIdle,lambda t:t['turns'][-1]['status']=='completed')
+            assert not step and result['coordination']['can_confirm'] and len(api.children)==9
+            last=tool("team_mode",room=room,action='checkpoint',revision=result['coordination']['revision'],
+                      expected_head_seq=cursor,outcome="complete",evidence="Verified all tasks and handoffs")
+            assert last['enabled'] and last['coordination']['stage']=='complete'
+            assert last['roster'][1]['thread_id']==person['thread_id'] and not api.errors
+            print("PASS hidden-board native progress, two consecutive receipts, public evidence, same thread, goal checkpoint")
         finally:
             api.release.set();proc.stdin.close()
             try:proc.wait(12)

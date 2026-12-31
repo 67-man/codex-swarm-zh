@@ -1073,3 +1073,170 @@ test("native agent cannot be silently re-launched or controlled by independent w
  assert.equal(removed.worker_count,0);
  assert(calls.every(c=>["thread/read","thread/list"].includes(c.method)));
 });
+
+// Progress must follow confirmed deliveries, not a visible UI or an idle timer.
+function turnGuard(panel,turn="lead-turn"){
+ const meta={threadId:caller.codexThreadId,"x-codex-turn-metadata":{turn_id:turn,thread_id:caller.codexThreadId}};
+ const record=(name="team_mode",args={action:"assign",user_requested:true})=>panel.dispatched(meta,name,args);
+ const check=(event="Stop",overrides={},extra={})=>panel.guard({threadId:caller.codexThreadId,...extra},
+  {session_id:caller.codexThreadId,turn_id:turn,event,...overrides}).structuredContent;
+ return {check,record,meta};
+}
+test("the guard never binds or reads an unrelated, passive, archived or unauthorised session",async t=>{
+ const {panel,act,store}=await boardTeam(t,1);
+ const {check,record,meta}=turnGuard(panel);
+ const silent=()=>assert.deepEqual(check(),{});
+ record("team_mode",{action:"status"});silent();
+ record("team_mode",{action:"organize",user_requested:true});silent();
+ record("swarm",{action:"add"});silent();
+ record("open_board",{user_requested:true});silent();
+ panel.dispatched({threadId:caller.codexThreadId},"swarm",{action:"add",user_requested:true});silent();
+ panel.dispatched({...meta,threadId:"another"},"swarm",{action:"add",user_requested:true});silent();
+ await act("assign",{tasks:[{member:"member1",text:"test"}]});record();
+ const old=store.ownsTeam;
+ try{
+  store.ownsTeam=()=>{throw Error("unrelated hook must not touch store");};
+  assert.deepEqual(check("Stop",{turn_id:"another"}),{});
+  assert.deepEqual(check("Stop",{session_id:"other"}),{});
+  assert.deepEqual(check("Stop",{}, {callId:"direct-tool"}),{});
+  assert.deepEqual(check("PostToolUse",{}, {threadId:"sibling"}),{});
+ }finally{store.ownsTeam=old}
+ assert.equal(check().decision,"block");
+ assert.deepEqual(check("Stop",{stop_hook_active:true}),{});
+ await act("pause");silent();
+ await act("resume");record("team_mode",{action:"pause"});silent();
+});
+test("an early worker can be assigned again without waiting for the second worker",async t=>{
+ const {act,panel,team,get,runner,postResult,store,calls}=await boardTeam(t,2);
+ const {check,record}=turnGuard(panel);
+ const original=get(1).threadId;
+ await act("assign",{tasks:[1,2].map(i=>({member:"member"+i,text:"work"}))});record();
+ await waitFor(()=>get(1).activeTurnId&&get(2).activeTurnId);
+ const seq=team().tasks[0].seq;
+ const msg=await runner.handlePostMessage(worker(get(1)),{kind:"done",text:"@coordinator #"+seq+" PRIVATE_WORDS_NOT_FOR_HOOK"});
+ // This delivery was already read. The park itself must wake progress.
+ const wake=boundedWait(runner,msg.seq,{wait_until:"progress"});
+ await wait(10);await finishTurn(1);
+ async function finishTurn(i){
+  const m=get(i);
+  await runner.turnDriver.handleNotification({method:"turn/completed",params:{threadId:m.threadId,turn:{id:m.activeTurnId,status:"completed"}}});
+ }
+ const w=await wake;
+ assert.deepEqual(w.messages,[]);assert.deepEqual(w.coordination.available,["member1"]);
+ assert.deepEqual(w.coordination.working,["member2"]);assert.equal(w.coordination.stage,"working");
+ const progress=check("PostToolUse");
+ assert.match(progress.hookSpecificOutput.additionalContext,/有进展/);
+ assert(!JSON.stringify(progress).includes("PRIVATE_WORDS_NOT_FOR_HOOK"));
+ assert.deepEqual(check("PostToolUse"),{});
+ assert.equal(check().decision,"block");assert.deepEqual(check(),{});
+ await act("assign",{tasks:[{member:"member1",text:"follow-up"}]});record();
+ await postResult(1);
+ assert.equal(get(1).threadId,original);assert.equal(get(2).runState,"working");
+ assert.equal(calls.filter(c=>c.thread===original).length,2);
+ assert.equal(check("Stop",{stop_hook_active:true}).decision,"block");
+ await assert.rejects(act("checkpoint",{outcome:"complete",evidence:"premature",expected_head_seq:store.getSwarm(sid).headSeq}),/TEAM_UNFINISHED/);
+ await postResult(2);
+ const head=store.getSwarm(sid).headSeq;
+ await assert.rejects(act("checkpoint",{outcome:"complete",expected_head_seq:head}),/TEAM_EVIDENCE/);
+ await assert.rejects(act("checkpoint",{outcome:"complete",evidence:"stale",expected_head_seq:head-1}),/TEAM_CHANGED/);
+ await act("checkpoint",{outcome:"complete",evidence:"all three receipts checked",expected_head_seq:head});
+ record("team_mode",{action:"checkpoint"});
+ assert.equal(team().last_checkpoint.outcome,"complete");assert.equal(team().enabled,true);
+ assert.deepEqual(check(),{});assert.equal(get(1).threadId,original);
+ await act("assign",{tasks:[{member:"member1",text:"new authorised work"}]});record();
+ assert.equal(team().last_checkpoint,undefined);assert.equal(check().decision,"block");
+});
+test("quiet or failed work cannot be silently accepted, a real blocker can be recorded",async t=>{
+ const {act,store,panel,team,runner}=await boardTeam(t,1);
+ const {check,record}=turnGuard(panel);
+ const stamp=()=>({expected_head_seq:store.getSwarm(sid).headSeq,evidence:"fixture"});
+ await assert.rejects(act("checkpoint",{outcome:"complete",...stamp()}),/TEAM_UNFINISHED/);
+ record("team_mode",{action:"status",user_requested:true});
+ assert.equal(check().decision,"block");
+ assert.equal(runner.progress(sid).summary.stage,"review");
+ await act("checkpoint",{outcome:"blocked",...stamp()});record("team_mode",{action:"checkpoint"});
+ assert.equal(team().last_checkpoint.outcome,"blocked");assert.deepEqual(check(),{});
+});
+test("default team wait follows a native worker in a hidden panel and returns the next real ticket",async t=>{
+ const {fixtures,record,rpc,runner,final,store,history}=await nativeBoard(t);
+ const plan=await rpc("swarm",{action:"add",user_requested:true,members:[{name:"Cleo",group:"实现",brief:"one",
+   next_steps:[{summary:"复核",text:"two"},{summary:"联调",text:"three"}]}]});
+ const k=plan.native_actions[0].arguments.task_name;
+ fixtures.list=[record(k)];const seen=[];
+ for(let n=1,seq=0;n<=3;n++){
+   const ticket=k+(seq?"_"+seq:"");
+   fixtures.turns.push(final("t"+n,"[swarm:"+ticket+"] done receipt"+n));
+   const guard=new AbortController(),timer=setTimeout(()=>guard.abort(),1350);
+   const r=await runner.handleSwarmWait(caller,{since:store.getSwarm(sid).headSeq},undefined,guard.signal);
+   clearTimeout(timer);
+   assert(!guard.signal.aborted);assert.equal(r.status,"woken");
+   assert.equal(r.messages.at(-1).kind,"done");assert.equal(r.coordination.unfinished,3-n);
+   if(n<3){
+     const a=r.native_actions[0];assert.equal(a.tool,"followup_task");
+     assert.equal(a.arguments.target,"/root/"+k);assert.match(a.arguments.message,new RegExp("receipt"+n));
+     assert(!a.arguments.message.includes("用 done 向 @coordinator"));
+     seen.push(a.seq);seq=a.seq;
+   }else{
+     assert.equal(r.coordination.stage,"reassign_or_verify");assert(r.coordination.can_confirm);
+     assert.equal(r.native_actions.length,0);
+   }
+ }
+ assert.equal(new Set(seen).size,2);assert.equal(history().filter(m=>m.kind==="done").length,3);
+ const prev=fixtures.reads.length;
+ const idle=await boundedWait(runner,store.getSwarm(sid).headSeq,{wait_until:"progress"});
+ assert.equal(idle.coordination.available.length,1);assert.equal(prev,fixtures.reads.length);
+});
+test("a stale native identity interrupts the wait without replay, disclosure or extra turns",async t=>{
+ const {fixtures,add,record,runner,calls,history,final}=await nativeBoard(t);
+ const k=(await add()).native_actions[0].arguments.task_name;
+ fixtures.list=[record(k)];fixtures.next=record(k,"other","other-parent");fixtures.turns=[final("bad","[swarm:"+k+"] done unrelated")];
+ const w=await boundedWait(runner,0,{wait_until:"progress"});
+ assert(w.native_sync_issue);assert.deepEqual(w.native_actions,[]);
+ assert.equal(history().length,1);assert(!JSON.stringify(w).includes("unrelated"));
+ assert(calls.every(c=>c.method==="thread/read"||c.method==="thread/list"));
+});
+test("a paused team stops progress waits without auto resuming the remaining queue",async t=>{
+ const {runner,act,store,get}=await resident(t,1);
+ await act("assign",{tasks:[{member:"member1",text:"one"},{member:"member1",text:"two"}]});
+ await waitFor(()=>get().activeTurnId);
+ const pending=boundedWait(runner,store.getSwarm(sid).headSeq,{wait_until:"progress"});
+ await wait(5);await act("pause");
+ assert.equal((await pending).coordination.stage,"paused");
+ assert.equal(store.teamState(sid).paused,true);
+});
+test("unresolved blockers prevent goal acceptance without closing the team",async t=>{
+ const {runner,store,postResult,act,team}=await resident(t,1);
+ await act("assign",{tasks:[{member:"member1",text:"one"}]});
+ await postResult(1);
+ const blocker=await runner.handlePostMessage(caller,{kind:"blocker",text:"blocked example"});
+ const stamp=()=>({expected_head_seq:store.getSwarm(sid).headSeq,evidence:"verified",outcome:"complete"});
+ await assert.rejects(act("checkpoint",stamp()),/TEAM_UNFINISHED/);
+ assert.deepEqual(runner.progress(sid).summary.open_blockers,[blocker.seq]);
+ await runner.handlePostMessage(caller,{kind:"done",text:"resolved #"+blocker.seq});
+ await act("checkpoint",stamp());assert(team().enabled);
+});
+
+test("closing while waiting for a mention leaves the archived coordinator stopped",async t=>{
+ const {runner,act,store,history}=await resident(t,1);
+ const seq=history().at(-1).seq;
+ const pending=boundedWait(runner,seq,{wait_until:"mention"});
+ await wait(15);
+ await act("close",{expected_head_seq:seq,confirm_close:true});
+ await pending;
+ assert.equal(store.getSwarm(sid).status,"ARCHIVED");
+ assert.equal(store.getMemberByInstanceId(sid,"coordinator#1").runState,"stopped");
+});
+test("a slow native read cannot bury a blocker already waiting for a decision",async t=>{
+ const {runner,fixtures,add,sync,record,mock}=await nativeBoard(t);
+ const k=(await add()).native_actions[0].arguments.task_name;
+ fixtures.list=[record(k)];
+ fixtures.turns=[{id:"t1",status:"inProgress",items:[]}];await sync();
+ const old=mock.request;
+ let done;const held=new Promise(r=>{done=r});
+ mock.request=async(method,params)=>{if(method==="thread/read")await held;return old(method,params)};
+ await runner.postSystemMessage(sid,"@coordinator [blocker] check issue");
+ try{
+   const response=await boundedWait(runner,0,{wait_until:"progress"});
+   assert.equal(response.messages.at(-1).kind,"blocker");
+ }finally{done();await wait(15)}
+});

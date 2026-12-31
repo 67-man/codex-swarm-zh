@@ -3,6 +3,7 @@
 // Modified for local native Codex MCP panel. External UI disabled.
 import {workerHome} from "./protocol/worker-environment.js";
 import {NativePanel} from "./native-panel.js";
+import type {HostMeta} from "./engine/coordination.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -231,12 +232,19 @@ export async function startSwarmMcpServer(
           const controller = new AbortController();
           calls.set(id, controller);
           try {
-            const context=params._meta as {progressToken?:unknown;threadId?:unknown}|undefined;
+            const context=params._meta as (HostMeta&{progressToken?:unknown})|undefined;
+            if(params.name==="coordinator_guard"){
+              send({id,result:panel.guard(context,params.arguments)});
+              break;
+            }
             if(params.name!=="team_context")panel.bindHost(context?.threadId);
             const progressToken = context?.progressToken;
             let progressStep = 0;
             const special=await panel.special(params.name,params.arguments??{});
-            if(special){send({id,result:special});break;}
+            if(special){
+              panel.dispatched(context,params.name,params.arguments);
+              send({id,result:special});break;
+            }
             const result = await executeToolCall(
               lifecycle,
               panel.caller(),
@@ -257,6 +265,7 @@ export async function startSwarmMcpServer(
               controller.signal,
               { errorLogPath }
             );
+            if(!result.isError)panel.dispatched(context,params.name,params.arguments);
             send({ id, result });
           } finally {
             calls.delete(id);

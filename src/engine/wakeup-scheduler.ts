@@ -1,6 +1,7 @@
 // Codex Swarm ZH · modified by 67-man. See NOTICE and LICENSE.
 import { AUTH_CODE, AUTH_NOTICE, authBlocked, authException, authStop, authError } from "../shared/worker-auth.js";
 import { EventEmitter } from "node:events";
+import type {Coordination} from "./coordination.js";
 import { COORDINATOR_INSTANCE_ID, COORDINATOR_LOGICAL_NAME } from "../shared/constants.js";
 import type {
   BoardMessageRecord,
@@ -467,7 +468,8 @@ export class WakeupScheduler {
     input: SwarmWaitInput,
     resolved: { swarm: SwarmRecord | null; actorMember: MemberRecord | null },
     onProgress?: ProgressReporter,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    watch?:{read:()=>Coordination|undefined;refresh:()=>Promise<void>|undefined}
   ): Promise<SwarmWaitOutput> {
     const mentionsOnly = input.mentions_only ?? true;
     if (!resolved.swarm) {
@@ -516,7 +518,10 @@ export class WakeupScheduler {
     // Track B: Interactive Coordinator (or User) -> async wait with progress heartbeats
     this.onCoordinatorWait(swarmId, true);
     try {
-      const waitUntil = input.wait_until ?? "mention";
+      const waitUntil = input.wait_until ?? (watch?"progress":"mention");
+      const initial=watch?.read();
+      let syncIssue:string|undefined;
+      let refreshing=false;
       this.store.updateMemberRuntime(swarmId, COORDINATOR_INSTANCE_ID, {
         runState: "waiting",
         wakeMode: mentionsOnly ? "mentions" : "anything",
@@ -537,8 +542,16 @@ export class WakeupScheduler {
         matches: readonly BoardMessageRecord[],
         workingCount: number
       ): boolean => {
-        if (waitUntil !== "all_idle") return matches.length > 0;
         if (hasUrgentCoordinatorMessage(matches)) return true;
+        if(watch){
+          const progress=watch.read();
+          if(syncIssue||!progress||progress.summary.stage==="paused")return true;
+          if(!refreshing&&(progress.summary.ready_native||progress.summary.unconfirmed_native))return true;
+          if(waitUntil==="progress"&&!refreshing&&
+            (workingCount===0||progress.deliveries!==initial?.deliveries))return true;
+          if(refreshing&&workingCount===0&&!matches.length)return false;
+        }
+        if (waitUntil !== "all_idle") return matches.length > 0;
         // A worker can park just before the call. A scheduled handoff, on the
         // other hand, must count even before turn/started arrives.
         return workingCount === 0;
@@ -581,6 +594,7 @@ export class WakeupScheduler {
 
         return {
           status: "woken",
+          ...(syncIssue?{native_sync_issue:syncIssue}:{}),
           head_seq: headSeq,
           messages: matches.map((m) => toBoardMessageView(m, false)),
           working_members: states.workingMembers,
@@ -591,17 +605,26 @@ export class WakeupScheduler {
         };
       };
 
+      // Look for real native results during this bounded wait even when the
+      // board is hidden. Never create a native turn, and never leave a poller
+      // running between calls. A hung observer cannot extend the wait lease.
+      const first=watch&&!abortSignal?.aborted?watch.refresh():undefined;
+      refreshing=!!first;
       const immediate = checkCoordinatorWake();
       const initialWorkingCount = this.countWorkingWorkers(swarmId);
       if (shouldResolveCoordinatorWait(immediate, initialWorkingCount)) {
+        // Existing urgent mail must not wait behind a slow native status RPC.
+        if(first)void first.catch(()=>{});
         return buildCoordinatorWokenOutput(immediate);
       }
 
       return await new Promise<SwarmWaitOutput>((resolve) => {
         let settled = false;
+        let observationTimer:NodeJS.Timeout|undefined;
         const finish = (output: SwarmWaitOutput): void => {
           if (settled) return;
           settled = true;
+          if(observationTimer)clearTimeout(observationTimer);
           clearInterval(heartbeatTimer);
           clearTimeout(leaseTimer);
           this.coordinatorWakeEmitter.off(`wake:${swarmId}`, onWakeSignal);
@@ -611,6 +634,7 @@ export class WakeupScheduler {
         };
 
         const onWakeSignal = (): void => {
+          if(this.store.getSwarm(swarmId)?.status!=="ACTIVE"){onShutdown();return;}
           const workingCount = this.countWorkingWorkers(swarmId);
           const matches = checkCoordinatorWake();
           if (shouldResolveCoordinatorWait(matches, workingCount)) {
@@ -634,7 +658,7 @@ export class WakeupScheduler {
 
         const heartbeatTimer = setInterval(() => {
           const s = this.store.getSwarm(swarmId);
-          if (!s) {
+          if (!s||s.status!=="ACTIVE") {
             onShutdown();
             return;
           }
@@ -658,6 +682,7 @@ export class WakeupScheduler {
             .map((m) => m.logicalName);
           finish({
             status: "lease_renew_needed",
+            ...(refreshing?{native_sync_issue:"原生状态同步尚未返回，核实后再交接。"}:{}),
             head_seq: s?.headSeq ?? input.since,
             working_members: workingNames,
             note: workingNames.length
@@ -667,8 +692,24 @@ export class WakeupScheduler {
         }, this.coordinatorLeaseMs);
         leaseTimer.unref();
 
+        let observationDelay=2800;
+        const observe=(p:Promise<void>|undefined)=>{
+          if(!p||!watch)return;
+          refreshing=true;
+          void p.catch(()=>{syncIssue="原生状态待核对，不重派。";}).then(()=>{
+            refreshing=false;
+            if(settled)return;
+            onWakeSignal();
+            if(!settled){
+              observationTimer=setTimeout(()=>{if(!settled)observe(watch.refresh());},observationDelay);
+              observationDelay=Math.min(8500,Math.round(observationDelay*1.5));
+              observationTimer.unref();
+            }
+          });
+        };
         this.coordinatorWakeEmitter.on(`wake:${swarmId}`, onWakeSignal);
         this.coordinatorWakeEmitter.on("shutdown", onShutdown);
+        observe(first);
         if (abortSignal?.aborted) onAbort();
         else abortSignal?.addEventListener("abort", onAbort, { once: true });
       });

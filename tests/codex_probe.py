@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   r=subprocess.run([binary,*args],cwd=root,env=env,capture_output=True,timeout=55)
   if r.returncode:raise RuntimeError(r.stderr.decode(errors='replace')[:400])
   return r.stdout.decode('utf8',errors='replace')
- source=sys.argv[2] if len(sys.argv)>2 else str(repo)
+ source=str(Path(sys.argv[2]).resolve()) if len(sys.argv)>2 else str(repo)
  cli("plugin","marketplace","add",source)
  cli("plugin","add","swarm@swarm-zh")
  print("Isolated installation OK")
@@ -54,6 +54,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   hooks=request(14,'hooks/list',threadId=thread)
   assert 'team_context' not in json.dumps(hooks), 'Unexpected UserPromptSubmit hook'
   print("PASS no implicit prompt hook")
+  guards=[h for layer in hooks["data"] for h in layer["hooks"] if h.get("server")=="swarm" and h.get("tool")=="coordinator_guard"]
+  assert sorted(h["eventName"] for h in guards)==["postToolUse","stop"],[(h.get("tool"),h.get('eventName')) for layer in hooks["data"] for h in layer["hooks"]]
+  print("PASS marketplace exposes only the two coordinator guard events for Swarm")
   result=request(6,'mcpServer/tool/call',threadId=thread,server="swarm",tool="open_board",arguments={"project":tmp,"title":"自检","model":"test","team_name":"Probe","user_requested":True})
   assert result["structuredContent"]["title"]=="自检" and result['structuredContent']['team']['enabled']
   assert '打开侧边栏' in text and 'SwarmIdentity' in text
@@ -63,7 +66,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   assert {"type":"thread"} in placer["openai/ui"]["entrypoints"]
   resource=request(7,'mcpServer/resource/read',server='swarm',uri=placer["ui"]["resourceUri"])["contents"][0]
   assert all(x in resource['text'] for x in ("SwarmTeam","SwarmScope","SwarmGroups","SwarmComb","sc-group","sc-pulse","移出团队"))
-  assert "remove" in status[0]["tools"]["team_mode"]["inputSchema"]["properties"]["action"]["enum"]
+  assert {"checkpoint","remove"}.issubset(status[0]["tools"]["team_mode"]["inputSchema"]["properties"]["action"]["enum"])
+  assert "progress" in status[0]["tools"]["swarm_wait"]["inputSchema"]["properties"]["wait_until"]["enum"]
   assert resource["_meta"]["openai/ui"]["preferredDisplayMode"]=="fullscreen"
   current=result['structuredContent']['room']
   def tool(i,which,name,args):

@@ -212,13 +212,13 @@ export const readBoardInputSchema = z
   })
   .strict();
 
-const swarmWaitUntilEnum = z.enum(["mention", "all_idle"]);
+const swarmWaitUntilEnum = z.enum(["mention", "all_idle", "progress"]);
 
 export const swarmWaitInputSchema = z
   .object({
     since: z.number().int().nonnegative().describe("Highest message sequence number already read by caller."),
     mentions_only: z.boolean().default(true).describe("Wake only on @<your-name>, @<group>, @#<subscribed-channel>, or @all (default true). Pass false to wake on any visible channel post."),
-    wait_until: swarmWaitUntilEnum.default("mention").describe("Coordinator convergence mode (default 'mention'). Pass 'all_idle' to stay parked while other workers are still working and wake once all workers become idle (urgent [blocker], question, [quota], [stall], [compaction], and @user messages still wake immediately).")
+    wait_until: swarmWaitUntilEnum.optional().describe("团队默认 progress，第一份交付、成员停下或待交接时就返回。mention 等点名，all_idle 等全部待命。阻碍与待转达的原生任务优先。")
   })
   .strict();
 
@@ -251,7 +251,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   defineTool("swarm", "仅限用户明确启用蜂群的当前目标。禁止因工作复杂、并行或有旧房间自行开启。用 status 查现有团队、title 设分工、add 时传 user_requested=true，由主 Agent 为每人即兴取名并决定所属部门，填 name、group 和 next_steps。原生模式 add 返回 awaiting_native_spawn，并未启动。由主会话逐项执行 native_actions 中的 spawn_agent，再用 native_sync 核实；后续执行 followup_task。禁止降级或重复创建。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
   defineTool("post_message", "仅在已明确授权的蜂群任务内向共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
-  defineTool("swarm_wait", "Coordinator async wait for new board messages after the highest seq you have read (supports wait_until='all_idle' convergence with progress heartbeats). When calling via an outer code_mode/exec wrapper, pass a long yield_time_ms (e.g. 60000) to the outer wrapper—NEVER pass yield_time_ms inside swarm_wait arguments (strict schema rejects unknown keys)—and never micro-poll with 1000ms. Workers park automatically when their turn ends and do not need swarm_wait.", swarmWaitInputSchema)
+  defineTool("swarm_wait", "仅用于已明确开启的目标。主会话派工后持续用 progress 等最早交付，支持原生和独立成员，收起看板也能同步。since 用实际已读序号。按 coordination 核对交付，有缺口立刻对原人 assign，执行尚未交接的 native_actions。lease_renew_needed 只表示等待到期，仍在工作就继续等。不要短轮询。", swarmWaitInputSchema)
 ];
 
 export const WORKER_MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = MCP_TOOL_DEFINITIONS

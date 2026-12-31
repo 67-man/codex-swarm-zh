@@ -1,6 +1,6 @@
 {
   "name": "swarm",
-  "version": "0.2.0-beta.12",
+  "version": "0.2.0-beta.13",
   "description": "仅按用户明确要求开启蜂群。主 Agent 为团队和成员取名、按职责分组，在同一目标内持续协作。",
   "author": {
     "name": "67-man"

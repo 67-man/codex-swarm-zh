@@ -1,3 +1,4 @@
+import { coordination, guidance } from "./coordination.js";
 import { NativeAgents } from "./native-agents.js";
 // Codex Swarm ZH · modified by 67-man. See NOTICE and LICENSE.
 import {effortValue,panelModels} from "../shared/effort.js";
@@ -204,14 +205,26 @@ export class LifecycleManager implements ILifecycleManager {
   }
 
   public async changeTeam(room:string, input:TeamInput) {
+    if(input.action==="checkpoint"&&input.outcome==="complete"&&this.store.listMembers(room,{includeKilled:false})
+      .some(m=>m.role==="worker"&&this.turnDriver.hasPendingTurn(room,m.instanceId)))
+      throw Error("TEAM_UNFINISHED: 仍有成员的执行结果待确认。");
     if (input.action==="remove") return this.roster.removeTeamWorker(room,input,this.teams);
     if (input.action==="close") return this.roster.closeTeam(room,input,this.teams);
     return this.teams.change(room,input);
   }
 
+  public progress(room:string){
+    const team=this.store.teamState(room), r=this.store.getSwarm(room);
+    if(!team||!r||r.status!=="ACTIVE"||team.closedAt)return;
+    const targets=this.nativeAgents.actions(room).map(a=>(a.arguments as {target:string}).target);
+    return coordination(room,r.headSeq,team,this.store.listMembers(room,{includeKilled:false}),this.wakeups,targets,this.store);
+  }
+
   public nextStep(room: string): string {
     if (this.store.getSwarm(room)?.status !== "ACTIVE") return "历史房间只读。";
     const team=this.store.teamState(room);
+    if(team?.checkpoint?.outcome==="complete"&&this.progress(room)?.summary.stage==="complete")
+      return "已登记本次验收。保留团队待命，不再派工。";
     if(team?.paused)return "团队已暂停，保留原成员。用户要求继续时检查 team_mode 状态再接续。";
     if(team?.nativePending?.length)return "存在未核对的原生子智能体。先核对 list_agents，再用 native_sync 读取实际入队结果。不可重复创建或降级。";
     if(team?.nativeWorkers&&this.nativeAgents.actions(room).length)return "原生成员待接续。用 native_sync 取出 native_actions，主会话向原路径调用 followup_task，再同步。";
@@ -463,7 +476,11 @@ export class LifecycleManager implements ILifecycleManager {
       case "channel": result = await this.roster.handleChannel(caller, input); break;
       case "add": {
         const added=await this.roster.handleAdd(caller,input);
-        if(caller.role==="coordinator")added.next_step=this.nextStep(added.swarm_id);
+        if(caller.role==="coordinator"){
+          added.next_step=this.nextStep(added.swarm_id);
+          const stage=this.progress(added.swarm_id);
+          if(stage)Object.assign(added,{coordination:stage.summary,next_step:guidance(stage)});
+        }
         result=added;break;
       }
       case "model": result = await this.roster.handleModel(caller, input); break;
@@ -589,8 +606,23 @@ export class LifecycleManager implements ILifecycleManager {
     signal?: AbortSignal
   ): Promise<SwarmWaitOutput> {
     const resolved = await this.roster.resolveCallerContext(caller, { createIfMissing: false });
-    const output = await this.wakeups.wait(caller, input, resolved, onProgress, signal);
+    const room=resolved.swarm?.swarmId;
+    const live=room&&caller.role==="coordinator"&&this.store.ownsTeam(room,caller.bridgeSessionId)
+      &&caller.codexThreadId&&caller.codexThreadId===resolved.swarm?.coordinatorThreadId
+      ? {room,parent:caller.codexThreadId,bridge:caller.bridgeSessionId,project:resolved.swarm.cwd} : undefined;
+    const watch=live?{
+      read:()=>this.store.ownsTeam(live.room,live.bridge)?this.progress(live.room):undefined,
+      refresh:()=>this.nativeAgents.needsSync(live.room)?this.nativeAgents.sync(live,true,true):undefined
+    }:undefined;
+    const output = await this.wakeups.wait(caller, input, resolved, onProgress, signal, watch);
     if (caller.role === "coordinator" && output.status !== "parked" && resolved.swarm) {
+      const p=watch?.read();
+      if(p){
+        const failed="native_sync_issue" in output;
+        return {...output,coordination:p.summary,
+          native_actions:failed?[]:this.nativeAgents.actions(resolved.swarm.swarmId),
+          next_step:failed?"原生状态暂时无法确认。先核对 native_sync，保留原成员，不要重复交接。":guidance(p)};
+      }
       output.next_step = this.nextStep(resolved.swarm.swarmId);
     }
     return output;

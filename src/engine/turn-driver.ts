@@ -611,12 +611,12 @@ export class TurnDriver {
         // dispatch a second model turn because stale mentions are still queued.
         if (authBlocked(latest)) {
           this.deps.wakeups.cancel(latest.swarmId,latest.instanceId);
-          this.deps.wakeups.signal(latest.swarmId);
         } else if (unreadMatches.length > 0) {
           this.deps.wakeups.schedule(latest.swarmId, latest.instanceId);
-        } else if (this.deps.wakeups.countWorkingWorkers(latest.swarmId) === 0) {
-          this.deps.wakeups.signal(latest.swarmId);
         }
+        // A single member parking matters even if others are still working.
+        // Wake predicates decide whether this is progress or all-idle.
+        this.deps.wakeups.signal(latest.swarmId);
         break;
       }
 

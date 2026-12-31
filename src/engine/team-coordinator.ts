@@ -1,4 +1,5 @@
 import {z} from "zod/v4";
+import {missingReceipt,openBlockers} from "./coordination.js";
 import {COORDINATOR_INSTANCE_ID as LEAD} from "../shared/constants.js";
 import type {MemberRecord, SwarmRecord} from "../shared/contracts.js";
 import {teamName,groupName,groupLabel,workerMode,modeOf,type TeamState,type TeamJob,type TeamIdentity} from "../shared/team.js";
@@ -19,7 +20,7 @@ const assignment = z.strictObject({
   after:z.array(z.number().int().positive()).optional().describe("本批次的前置任务编号，从 1 开始。仅可引用更早的任务。")
 });
 export const teamInput = z.strictObject({
-  action:z.enum(["status","enable","organize","assign","pause","resume","resolve","remove","close"]),
+  action:z.enum(["status","enable","organize","assign","pause","resume","resolve","checkpoint","remove","close"]),
   member:address.optional().describe("remove 只按在队成员的精确名字移出一人，不重建团队。"),
   instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional().describe("remove 可使用 status 中的在队成员实例标识。"),
   room:z.string().uuid().optional(), revision:z.number().int().positive().optional(),
@@ -32,7 +33,8 @@ export const teamInput = z.strictObject({
   current_work:z.record(name,shortText).optional().describe("更新本轮工作短句，包括 coordinator。仅更新显示，不会派发任务。"),
   roles:z.record(name,z.string().trim().min(1).max(320)).optional().describe("按成员标识更新长期职责，包括 coordinator。"),
   tasks:z.array(assignment).min(1).optional().describe("给单人 member 或整个 group 派工。每项仅选一个目标，同一成员按顺序接力。"),
-  job:z.number().int().positive().optional(), outcome:z.enum(["retry","accept","cancel"]).optional(),
+  job:z.number().int().positive().optional(), outcome:z.enum(["retry","accept","cancel","complete","blocked"]).optional(),
+  evidence:z.string().trim().min(1).max(600).optional().describe("checkpoint 必填。只写已验收的结果证据或具体阻碍，不含私信和敏感信息。"),
   expected_head_seq:z.number().int().nonnegative().optional(), confirm_close:z.literal(true).optional()
 });
 export type TeamInput = z.infer<typeof teamInput>;
@@ -142,6 +144,7 @@ export class TeamCoordinator {
     const pending=state.jobs.filter(j=>!terminal(j));
     return {
       enabled:!state.closedAt, paused:state.paused, revision:state.revision, started_at_ms:state.startedAt,
+      last_checkpoint:state.checkpoint?.head===room.headSeq?state.checkpoint:undefined,
       team_name:state.teamName,group_label:state.groupLabel||"",worker_mode:modeOf(state),
       pending_native:(state.nativePending??[]).map(p=>({name:p.name,task_name:p.task,group:p.group,summary:p.summary})) ,
       completed:state.completed, closed_at_ms:state.closedAt,
@@ -309,7 +312,7 @@ export class TeamCoordinator {
         case "resume": t.paused=false; break;
         case "resolve": {
           const j=t.jobs.find(j=>j.id===input.job);
-          if(!j||terminal(j)||!input.outcome) throw Error("没有可处理的任务。");
+          if(!j||terminal(j)||!input.outcome||!["retry","accept","cancel"].includes(input.outcome)) throw Error("没有可处理的任务。");
           const m=workers.find(w=>w.instanceId===j.owner);
           if((m?.activeTurnId || m?.runState==="working") || (j.state==="running"&&m&&!m.lastErrorCode)) throw Error("成员仍在处理任务。");
           if(input.outcome==="retry") {
@@ -324,6 +327,18 @@ export class TeamCoordinator {
               throw Error("只能验收已有回帖且无错误的待核对任务。");
             finishJob(t,j,input.outcome==="accept");
           }
+          break;
+        }
+        case "checkpoint": {
+          if(!input.evidence||(input.outcome!=="complete"&&input.outcome!=="blocked"))
+            throw Error("TEAM_EVIDENCE: 记录已完成的验收依据 complete 或具体阻碍 blocked。");
+          if(t.paused||input.expected_head_seq!==this.store.getSwarm(room)?.headSeq)
+            throw Error("TEAM_CHANGED: 已暂停或有新回帖，先检查当前进度。");
+          if(input.outcome==="complete"&&(!workers.length||t.nativePending?.length||t.jobs.some(j=>!terminal(j))||
+            workers.some(m=>m.activeTurnId||m.runState==="working"||m.lastErrorCode||t.nativeWorkers?.[m.instanceId]?.waitingForReport||
+              this.wakes.hasPendingWork(room,m.instanceId)||missingReceipt(this.store,m))||openBlockers(this.store,room).length))
+            throw Error("TEAM_UNFINISHED: 存在未交接、执行中、待核对或受阻的工作，不能登记完成。");
+          t.checkpoint={outcome:input.outcome,evidence:input.evidence,head:input.expected_head_seq!,at:Date.now()};
           break;
         }
         case "close": {
@@ -352,6 +367,7 @@ export class TeamCoordinator {
     });
     if(input.action==="pause")for(const m of workers)this.wakes.cancel(room,m.instanceId);
     for (const id of new Set(launch)) this.wakes.schedule(room,id);
+    this.wakes.signal(room);
     return out;
   }
 

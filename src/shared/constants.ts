@@ -4,7 +4,7 @@ import path from "node:path";
 import type { SandboxMode } from "./contracts.js";
 import { SwarmError } from "./errors.js";
 
-export const CODEX_SWARM_VERSION = "0.2.0-beta.12";
+export const CODEX_SWARM_VERSION = "0.2.0-beta.13";
 
 export const MAIN_CHANNEL_NAME = "main";
 export const COORDINATOR_INSTANCE_ID = "coordinator#1";
