@@ -1,7 +1,7 @@
 {
   "name": "swarm",
-  "version": "0.2.0-beta.15",
-  "description": "用户明确要求后启用蜂群。主会话按实际工作领域分工，持续核对成果和交接。",
+  "version": "0.2.0-beta.16",
+  "description": "用户明确要求后启用蜂群。主会话安排岗位、组建协作小组并持续核对成果。",
   "author": {
     "name": "67-man"
   },
@@ -11,7 +11,7 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "蜂群 · Swarm 中文版",
-    "shortDescription": "跨领域团队协作、学术研究和证据核对",
+    "shortDescription": "按部门分色，跟进每位成员的岗位与工作",
     "longDescription": "在一个团队中组合多种工作领域，按成果安排依赖、核对交付、接续原人。支持原生子智能体与独立线程。使用成员会消耗模型额度。",
     "category": "Productivity",
     "capabilities": [
@@ -19,7 +19,7 @@
       "Write"
     ],
     "defaultPrompt": [
-      "$swarm 根据当前目标选择工作领域、整理任务书并分组协作，持续跟进每项交付。",
+      "$swarm 按共同成果分组，为每人安排岗位和首轮任务，持续跟进每项交付。",
       "$swarm 只打开本对话的团队看板，不启动成员。",
       "$swarm 按学术研究流程核对给定材料，列出主张、出处、反证、适用范围和待核问题。"
     ],

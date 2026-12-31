@@ -164,7 +164,7 @@ test("the coordinator supplies every name and department, including Chinese hand
  runner.workerTransport.spawnOrFork=async()=>({threadId:"bound-"+(++number)});
  runner.workerTransport.resolveSkillInputs=async()=>[];
  const add=async members=>runner.handleSwarmTool(caller,parseSwarmToolInput({action:"add",members}));
- const first={name:"Zephyr",group:"设计",brief:"first",sandbox:"read-only",next_steps:[]};
+ const first={name:"Zephyr",group:"设计",position:"视觉设计师",brief:"first",sandbox:"read-only",next_steps:[]};
  await assert.rejects(add([first,{brief:"missing",group:"组"}]),/name/);
  await assert.rejects(add([first,{name:"Rill",brief:"missing"}]),/group/);
  await assert.rejects(add([first,{...first,name:"ZEPHYR"}]),/Duplicate/);
@@ -235,7 +235,7 @@ test("synchronous rejection at the first turn/start retains the row, thread and 
  runner.workerTransport.spawnOrFork=async()=>({threadId:"synthetic-bound-thread"});
  runner.workerTransport.resolveSkillInputs=async()=>[];
  mock.request=async method=>{invoked.push(method);if(method==="turn/start")throw new Error("HTTP 401 DUMMY_ONLY");throw Error("unexpected RPC")};
- await assert.rejects(runner.handleSwarmTool(caller,{action:"add",members:[{name:"member1",group:null,brief:"small test",sandbox:"read-only"}]}),/认证失败/);
+ await assert.rejects(runner.handleSwarmTool(caller,{action:"add",members:[{name:"member1",group:null,position:"检查员",brief:"small test",sandbox:"read-only"}]}),/认证失败/);
  const m=store.getActiveMemberByName(sid,"member1");
  assert.equal(m.runState,"stopped");assert.equal(m.threadId,"synthetic-bound-thread");
  assert.equal(m.lastErrorCode,"unauthorized");assert.deepEqual(invoked,["turn/start"]);
@@ -490,7 +490,7 @@ async function workerBatchFixture(t){
  const notes=[];
  const read=async()=> (await panel.special("view_state",{room:sid,mode:"inline"})).structuredContent;
  const add=async count=>{
-   const request={action:"add",user_requested:true,members:Array.from({length:count},(_,i)=>({name:"fixture"+(n+i),group:"检查",brief:"fixture "+i,next_steps:[]}))};
+   const request={action:"add",user_requested:true,members:Array.from({length:count},(_,i)=>({name:"fixture"+(n+i),group:"检查",position:"质检工程师",brief:"fixture "+i,next_steps:[]}))};
    const args=panel.prepare("swarm",request,text=>notes.push(text));
    return runner.handleSwarmTool(panel.caller(),parseSwarmToolInput(args));
  };
@@ -977,7 +977,7 @@ async function nativeBoard(t){
  };
  await view();
  const add=async(name="Flint")=>rpc("swarm",{action:"add",user_requested:true,members:[
-   {name,group:"Production",brief:"Read only. Test only.",next_steps:[]}]});
+   {name,group:"Production",position:"Producer",brief:"Read only. Test only.",next_steps:[]}]});
  const sync=()=>rpc("native_sync",{room:sid});
  const record=(key,threadId="actual-child",parent=caller.codexThreadId)=>({
    id:threadId,cwd:project,parentThreadId:parent,reasoningEffort:"high",model:"test-only",agentNickname:"HostNickname",
@@ -1160,7 +1160,7 @@ test("quiet or failed work cannot be silently accepted, a real blocker can be re
 });
 test("default team wait follows a native worker in a hidden panel and returns the next real ticket",async t=>{
  const {fixtures,record,rpc,runner,final,store,history}=await nativeBoard(t);
- const plan=await rpc("swarm",{action:"add",user_requested:true,members:[{name:"Cleo",group:"实现",brief:"one",
+ const plan=await rpc("swarm",{action:"add",user_requested:true,members:[{name:"Cleo",group:"实现",position:"接口工程师",brief:"one",
    next_steps:[{summary:"复核",text:"two"},{summary:"联调",text:"three"}]}]});
  const k=plan.native_actions[0].arguments.task_name;
  fixtures.list=[record(k)];const seen=[];
@@ -1438,7 +1438,7 @@ test("work native handoffs include the right contract plus only public, identifi
  const mode=async(action,fields={})=>f.rpc("team_mode",{action,room:sid,user_requested:true,revision:f.store.teamState(sid).revision,...fields});
  await mode("brief",{brief:briefOf()});
  const a=unitOf("sheet","audited input",{cells:"C10"}),b=unitOf("slides","board", {span:{start:2,end:3}});
- const member={name:"Quill",group:"Delivery",brief:"start",summary:"审计",unit:a,next_steps:[{text:"present",summary:"制作幻灯片",unit:b}]};
+ const member={name:"Quill",group:"Delivery",position:"审计员",brief:"start",summary:"审计",unit:a,next_steps:[{text:"present",summary:"制作幻灯片",unit:b}]};
  const plan=await f.rpc("swarm",{action:"add",user_requested:true,members:[member]});
  const arg=plan.native_actions[0].arguments;
  assert(arg.message.includes("共享任务书 v1")&&arg.message.includes("C10")&&arg.message.includes("核对值"));
@@ -1457,7 +1457,7 @@ test("work native handoffs include the right contract plus only public, identifi
 test("work rejects duplicate initial mutations and stale baselines before allocating any native name",async t=>{
  const f=await nativeBoard(t);
  const a=unitOf("software","parser",{effect:"change",part:"lexer"});
- const row={name:"Ira",group:"parser",brief:"one",unit:a};
+ const row={name:"Ira",group:"parser",position:"分析师",brief:"one",unit:a};
  const add=(members)=>f.rpc("swarm",{action:"add",user_requested:true,members});
  await assert.rejects(add([row,{...row,name:"June",unit:{...a,target:"PARSER"}}]),/WORK_CONFLICT/);
  await assert.rejects(add([{...row,unit:{...a,base:5}}]),/WORK_BASE/);
@@ -1567,7 +1567,7 @@ test("academic claim verification must precede writing, even if a report request
 });
 test("academic native source review forwards the accepted citation to the same child exactly once",async t=>{
   const f=await nativeBoard(t);
-  const member={name:"Morgan",group:"资料复核",brief:"查看合成记录",summary:"核对出处",unit:unitOf("academic","C1",{track:"evidence"}),
+  const member={name:"Morgan",group:"资料复核",position:"研究员",brief:"查看合成记录",summary:"核对出处",unit:unitOf("academic","C1",{track:"evidence"}),
     next_steps:[{text:"审稿",summary:"复核结论",unit:unitOf("academic","test paper",{track:"review"})}]};
   const plan=await f.rpc("swarm",{action:"add",user_requested:true,members:[member]});
   const a=plan.native_actions[0].arguments;
@@ -1582,4 +1582,80 @@ test("academic native source review forwards the accepted citation to the same c
   assert.equal(next.target,"/root/"+a.task_name);assert(next.message.includes("第 4 页表 2"));
   assert(next.message.includes("独立评审"));assert(!next.message.includes("post_message"));
   assert.equal(go.project_work.delivered,1);assert.equal((await f.sync()).project_work.delivered,1);
+});
+
+test("roles require an actual position before a new worker can be planned",async t=>{
+  const f=await nativeBoard(t);
+  const partial={name:"Bela",group:"账户页",brief:"检查按钮",summary:"检查按钮"};
+  const add=position=>f.rpc("swarm",{action:"add",user_requested:true,members:[{...partial,position}]});
+  for(const invalid of [undefined,"","  ","@Ben","x\ny","z".repeat(33)]){
+    await assert.rejects(add(invalid),/MEMBER_POSITION_REQUIRED/);
+  }
+  assert.equal(f.store.teamState(sid).nativePending,undefined);assert.equal(f.calls.length,0);
+});
+test("roles independent workers share a group while names, current work and positions stay separate",async t=>{
+  const {runner,store,calls,read,panel}=await workerBatchFixture(t);
+  await read();
+  const members=[
+    {name:"Belle",group:"交付体验",position:"交互设计师",brief:"核实登录路径",summary:"核实路径",next_steps:[]},
+    {name:"Sage",group:"交付体验",position:"前端工程师",brief:"调整登录按钮",summary:"调整按钮",next_steps:[]},
+    {name:"顾夏",group:"交付体验",position:"测试工程师",brief:"检验交互",summary:"检验交互",next_steps:[]}
+  ];
+  const prompts=[];
+  const request=runner.roster.deps.appServer.request;
+  runner.roster.deps.appServer.request=async(method,args)=>{
+    if(method==='turn/start')prompts.push(args.input.at(-1).text);
+    return request(method,args);
+  };
+  const input=panel.prepare("swarm",{action:"add",user_requested:true,members});
+  const r=await runner.handleSwarmTool(panel.caller(),parseSwarmToolInput(input));
+  assert.deepEqual(r.added.map(m=>m.position),members.map(m=>m.position));
+  const first=await read(),team=first.team;
+  assert.deepEqual(team.groups,[{name:"交付体验",members:r.added.map(m=>m.name)}]);
+  assert.deepEqual(team.roster.slice(1).map(m=>m.current_work),members.map(m=>m.summary));
+  assert.deepEqual(first.members.slice(1).map(m=>m.position),members.map(m=>m.position));
+  assert(members.every(m=>prompts.some(p=>p.includes(m.position)&&p.includes(m.group))));
+  const owner=r.added[1],prior=calls.length;
+  await panel.special("edit_member",{room:sid,instance_id:owner.instance_id,revision:team.revision,profile_version:first.members.find(m=>m.instance_id===owner.instance_id).profile_version,
+    original_model:owner.model,original_effort:owner.effort,name:"小帆",position:"界面工程师"});
+  const revised=await read();
+  const current=revised.team.roster.find(m=>m.instance_id===owner.instance_id);
+  assert.equal(current.thread_id,owner.thread_id);assert.equal(current.position,"界面工程师");
+  assert.equal(current.current_work,"调整按钮");
+  assert.equal(revised.team.groups[0].members.length,3);assert.equal(calls.length,prior);
+  assert.equal(store.teamState(sid).positions[owner.instance_id],"界面工程师");
+});
+test("roles native multi-person groups survive sync, follow-up, group changes and reassignment",async t=>{
+ const f=await nativeBoard(t);
+ const rows=[["Faye","材料核对","档案员"],["Kian","材料核对","研究员"],["Mira","成果编辑","文字编辑"],["苔青","成果编辑","校对员"]];
+ const members=rows.map(([name,group,position])=>({name,group,position,summary:"审阅初稿",brief:"仅在本地审阅",next_steps:[]}));
+ const plan=await f.rpc("swarm",{action:"add",user_requested:true,members});
+ assert.equal(plan.native_actions.length,4);
+ for(const [i,o] of plan.native_actions.entries()){
+   assert(o.arguments.message.includes(rows[i][1])&&o.arguments.message.includes(rows[i][2]));
+   assert.equal(o.position,rows[i][2]);assert.equal(o.group,rows[i][1]);
+ }
+ const reservation=(await f.rpc("team_mode",{action:"status"})).pending_native;
+ assert.deepEqual(reservation.map(m=>m.position),members.map(m=>m.position));
+ f.fixtures.list=plan.native_actions.map((a,i)=>f.record(a.arguments.task_name,"staff-"+i));
+ const sync=await f.sync();
+ assert.deepEqual(sync.groups.map(g=>g.members.length),[2,2]);
+ assert.deepEqual(sync.roster.slice(1).map(m=>m.position),rows.map(r=>r[2]));
+ const owner=sync.roster[1];
+ f.fixtures.next=f.fixtures.list[0];
+ f.fixtures.turns=[f.final("review-one","[swarm:"+plan.native_actions[0].arguments.task_name+"] done 已核实")];
+ const mock=f.mock.request;
+ f.mock.request=async(method,p)=>method==="thread/read"&&p.threadId!==owner.thread_id?
+   {thread:{...f.fixtures.list.find(m=>m.id===p.threadId),turns:[]}}:mock(method,p);
+ const idle=await f.sync();
+ const act=(action,extra={})=>f.rpc("team_mode",{room:sid,revision:f.store.teamState(sid).revision,user_requested:true,action,...extra});
+ await act("organize",{positions:{faye:"史料核查员"},groups:[{name:"资料复核",members:["faye","kian"]},{name:"成果编辑",members:["mira","苔青"]}]});
+ const next=await act("assign",{tasks:[{member:owner.name,summary:"检查二稿",text:"复核二稿修订"}]});
+ assert.equal(next.native_actions.length,1);
+ const hand=next.native_actions[0].arguments;
+ assert.equal(hand.target,owner.native_path);assert(hand.message.includes("史料核查员")&&hand.message.includes("资料复核"));
+ const card=next.roster.find(m=>m.instance_id===owner.instance_id);
+ assert.equal(card.current_work,"检查二稿");assert.equal(card.thread_id,owner.thread_id);
+ assert.equal(card.position,"史料核查员");
+ assert.equal(next.groups.length,2);assert.equal(idle.roster[1].position,"档案员");
 });

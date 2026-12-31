@@ -17,6 +17,20 @@ h4,summary{font-size:12px;color:var(--muted);margin:10px 0}#member,#dest{max-wid
 #expand svg{stroke:currentColor;color:inherit}header{min-width:0}#sw-team{padding:0;margin-top:-4px}
 .avatar img,#graph image{image-rendering:pixelated}
 @media(max-width:340px){main{gap:7px}header>svg,#count{display:none}#expand{padding-inline:6px}#live{font-size:10px}}
+main:has(#sw-team){gap:6px}
+main:has(#sw-team .tm-work[open]) #caption{display:none}
+main:has(#sw-team .tm-work[open]) #sw-team .tm-names{max-height:56px}
+#area{overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable}
+#area [data-entry] p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#area .team-area{margin:6px 0 11px;border-radius:12px;overflow:hidden;
+ background:color-mix(in srgb,var(--dept) 6%,var(--bg));border:1px solid color-mix(in srgb,var(--dept) 23%,transparent)}
+#area .team-area h4{margin:0;padding:6px 10px;color:var(--dept);background:color-mix(in srgb,var(--dept) 9%,transparent)}
+#area .team-area article{padding:7px 10px}
+#area .team-area article:last-child{border-bottom:0}
+#count{white-space:nowrap;min-width:0;text-overflow:ellipsis;overflow:hidden}
+#info{max-height:42px}
+body:not(.full) main:has(#sw-team) #caption{display:none}
+@media(max-height:579px){main:has(#sw-team) #caption{display:none}}
 </style>
 <main><header><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 21 7v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg><b id="title">Swarm · 蜂群</b><span id="live">连接中</span><button id="expand" aria-expanded="false"><svg width="15" height="15" viewBox="0 0 16 16" stroke-width="1.4" fill="none" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M9.5 2v12"/></svg><span>打开侧边栏</span></button></header>
 <nav><button class="on">消息板</button><button>成员</button><button>关系图</button><span class="grow"></span><small id="count"></small></nav>
@@ -52,18 +66,19 @@ window.addEventListener('message',e=>{
  if(m.method==='ui/notifications/tool-result'){
   try{let d=data(m.params);
   if(d.empty){$('title').textContent='团队看板';$('live').textContent='未组队';$('send').hidden=true;teamView(d);return}
-  if(!d.room)return;if(d.room===room){if(d.initial_view==='network')change(2);return}room=d.room;archived=!!d.archived;$('send').hidden=archived;members=d.members;posts=d.after?[]:d.posts;seen=d.total;last=posts.at(-1)?.seq||0;
-  $('title').textContent=d.title;$('title').title=d.project;draw();teamView(d);if(d.initial_view==='network')change(2);poll()}catch(err){fail(err)}
+  if(!d.room)return;if(d.room===room){if(d.initial_view==='network'&&tab!==2)change(2);return}offsets.clear();lastArea='';room=d.room;archived=!!d.archived;$('send').hidden=archived;members=d.members;posts=d.after?[]:d.posts;seen=d.total;last=posts.at(-1)?.seq||0;
+  $('title').textContent=d.title;$('title').title=d.project;teamView(d);draw();if(d.initial_view==='network')change(2);poll()}catch(err){fail(err)}
  }
 });
 function fail(err){$('live').className='bad';$('live').textContent='未同步';$('error').textContent=err.message}
-let rosterRevision=0;
+let rosterRevision=0,teamData=null,lastArea="";
 async function tellLead(text){
  if(!canSend)throw Error("当前界面不支持转交主会话");
  const ack=await rpc('ui/message',{role:'user',content:[{type:'text',text}]});
  if(ack?.isError)throw Error('未发送');
 }
 function teamView(d){
+ teamData=d.team;
  rosterRevision=d.team?.revision||0;
  if(d.empty)window.SwarmScope.sync(d);
  if(!d.empty)window.SwarmProfile?.bind({...d,posts},{
@@ -86,10 +101,13 @@ async function poll(){
  try{
  let d=data(await rpc('tools/call',{name:'view_state',arguments:{room,after:last,graph_motion:window.SwarmComb.motion(),mode:full?"fullscreen":"inline"}}));
  if(d.room!==room||d.team&&d.team.revision<rosterRevision)return;archived=!!d.archived;$('send').hidden=archived;if(d.title&&$('title').textContent!==d.title)$('title').textContent=d.title;
- let stamp=JSON.stringify(d.members);if(stamp!==rev||d.posts.length){
+ if(d.total<last)return;
+ const stamp=JSON.stringify([d.members.map(m=>[m.instance_id,m.name,m.position,m.role,m.current_work,m.task,m.status,m.effort,m.reported_effort,m.model,m.next_settings]),d.team?.groups,archived]);
+ const changed=stamp!==rev||d.posts.length;
+ if(changed){
  if(stamp!==rev&&posts.length)posts=window.SwarmIdentity.project({members:d.members,posts}).posts;
- members=d.members;rev=stamp;posts.push(...d.posts);last=posts.at(-1)?.seq||0;draw()}
- teamView(d);
+ members=d.members;rev=stamp;posts.push(...d.posts);last=posts.at(-1)?.seq||0}
+ teamView(d);if(changed)draw();
  const liveLabel=archived?'历史记录':last<d.total?'同步中':'● 实时';
  if($('live').className)$('live').className='';
  if($('live').textContent!==liveLabel)$('live').textContent=liveLabel;
@@ -118,6 +136,21 @@ document.addEventListener("swarm-scope-change",()=>{
  }
  draw();
 });
+// Keep matching rows attached. Replacing the entire scrolling container
+// loses selection and hover even when only the latest message changed.
+function paintArea(html){
+ if(html===lastArea)return;
+ const temp=document.createElement('template');temp.innerHTML=html;
+ const items=[...temp.content.children];
+ let index=0;
+ for(const node of items){
+   const old=area.children[index++];
+   if(!old){area.append(node);continue}
+   if(!old.isEqualNode(node))old.replaceWith(node);
+ }
+ while(area.children.length>index)area.lastElementChild.remove();
+ lastArea=html;
+}
 function draw(){
  options($('member'),true);options($('dest'),false);
  if(!recipient&&!recipientLost)bindRecipient();
@@ -133,22 +166,41 @@ function draw(){
  $('search').placeholder=tab?'搜索成员':'搜索消息';$('info').hidden=true;$('caption').textContent='';
  if(tab===0){
  let list=posts.filter(p=>window.SwarmScope.matches(p.sender,p.to)&&(!n||(dir!==2&&p.sender===n)||(dir!==1&&(p.to.includes(n)||p.to.includes('all'))))&&[p.sender,p.body,...p.to].join(' ').toLowerCase().includes(q));
- let m=members.find(m=>m.name===n);if(m){$('info').hidden=false;$('info').textContent=m.role+' · '+window.SwarmEffort.model(m)+' · '+m.task}
+ let m=members.find(m=>m.name===n);if(m){$('info').hidden=false;$('info').textContent=(m.position||m.role)+' · '+window.SwarmEffort.model(m)+' · '+m.task}
  let fresh=list.find(p=>p.seq>seen);
- area.innerHTML=list.map(p=>(fresh===p&&!following?'<div class="new">新消息</div>':'')+'<article>'+avatar(p.sender)+'<div class="grow"><div class="line">'+link(p.sender)+'<small>→ '+(p.to.map(x=>x==='all'?'全体':'@'+esc(x)).join(' ')||esc('#'+(p.channel||'main')))+'</small><time>#'+p.seq+' · '+stamp(p)+'</time></div><p><small class="'+esc(p.kind)+'">'+esc(label[p.kind])+'　</small>'+esc(p.body)+'</p></div></article>').join('')||'<div class="empty">'+(posts.length?'没有匹配的消息':'等待协调者发布分工')+'</div>';
+ paintArea(list.map(p=>(fresh===p&&!following?'<div class="new">新消息</div>':'')+'<article>'+avatar(p.sender)+'<div class="grow"><div class="line">'+link(p.sender)+'<small>→ '+(p.to.map(x=>x==='all'?'全体':'@'+esc(x)).join(' ')||esc('#'+(p.channel||'main')))+'</small><time>#'+p.seq+' · '+stamp(p)+'</time></div><p><small class="'+esc(p.kind)+'">'+esc(label[p.kind])+'　</small>'+esc(p.body)+'</p></div></article>').join('')||'<div class="empty">'+(posts.length?'没有匹配的消息':'等待协调者发布分工')+'</div>');
  if(following){area.scrollTop=area.scrollHeight;seen=posts.at(-1)?.seq||0}else area.scrollTop=top;
  $('caption').textContent='共享消息 · 点击成员查看往来';
  }else if(tab===1){
- let open=area.querySelector('details')?.open;
- area.innerHTML=['coordinator','active','blocked','standby','retired'].map((s,i)=>{
- let group=members.filter(m=>window.SwarmScope.allows(m.name)&&(i?m.name!=='coordinator'&&m.status===s:m.name==='coordinator')&&[m.name,m.display_name,m.role,m.task,m.model].join(' ').toLowerCase().includes(q));if(!group.length)return '';
- let title=['协调者','执行中','受阻','待命','已移除'][i]+' · '+group.length;
- let body=group.map(m=>{let p=posts.findLast(x=>x.sender===m.name);return '<article>'+avatar(m.name)+'<div class="grow">'+link(m.name)+' <small class="'+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'">'+esc([...window.SwarmScope.labels(m.name),m.role].join(' · '))+' · '+esc(({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status)+'</small><p>'+esc(window.SwarmProfile?.activity(m,{archived,title:$('title').textContent})||m.task)+'</p><div class="dim">'+esc(window.SwarmEffort.model(m))+(p?'　#'+p.seq:'')+'</div>'+'</div></article>'}).join('');
- return i===4?'<details '+(open?'open':'')+'><summary>'+title+'</summary>'+body+'</details>':'<h4>'+title+'</h4>'+body
- }).join('')||'<div class="empty">没有匹配的成员</div>';area.scrollTop=top;$('caption').textContent='点击成员可查看相关消息';
+ const open=area.querySelector('details')?.open;
+ const matches=m=>window.SwarmScope.allows(m.name)&&[m.name,m.display_name,m.role,m.position,m.current_work,m.task,m.model,...window.SwarmScope.labels(m.name)].join(' ').toLowerCase().includes(q);
+ const live=members.filter(matches);
+ const groups=window.SwarmIdentity.sections(live,teamData?.groups,window.SwarmScope.name);
+ const sections=[['协调者',live.filter(m=>m.name==='coordinator')],...groups];
+ const retired=live.filter(m=>m.status==='retired');
+ const article=m=>{
+   const p=posts.findLast(x=>x.sender===m.name);
+   const label=({active:'执行中',standby:'待命',blocked:'受阻',retired:'已退出'})[m.status]||m.status;
+   const role=m.position||(m.name==='coordinator'?'协调者':'岗位待定');
+   const activity=window.SwarmProfile?.activity(m,{archived,title:$('title').textContent,team:teamData})||m.task;
+   return '<article data-entry="'+esc(m.instance_id||m.name)+'">'+avatar(m.name)+'<div class="grow">'+link(m.name)+' <small class="'+esc(m.status)+'">'+esc(role)+' · '+esc(label)+'</small><p title="'+esc(activity)+'">'+esc(activity)+'</p><div class="dim">'+esc(window.SwarmEffort.model(m))+(p?'　#'+p.seq:'')+'</div></div></article>';
+ };
+ const rows=sections.filter(([,rows])=>rows.length).map(([name,rows])=>{
+   const content=rows.map(article).join('');
+   if(rows[0].name==='coordinator')return content;
+   return '<section class="team-area" data-department="'+esc(name)+'" style="--dept:'+esc(window.SwarmScope.tone(name))+'"><h4>'+esc(name)+' · '+rows.length+'</h4>'+content+'</section>';
+ }).join('');
+ const history=retired.length?'<details '+(open?'open':'')+'><summary>已移除 · '+retired.length+'</summary>'+retired.map(article).join('')+'</details>':'';
+ paintArea(rows+history||'<div class="empty">没有匹配的成员</div>');area.scrollTop=top;$('caption').textContent='点击成员可查看相关消息';
  }
 }
-function change(i){tab=i;window.SwarmComb?.tab(i===2);tabs.forEach((b,j)=>b.classList.toggle('on',i===j));$('search').value='';draw()}
+const offsets=new Map();
+function change(i){
+ const old=tab;
+ if(old!==i)offsets.set(old,area.scrollTop);
+ tab=i;window.SwarmComb?.tab(i===2);tabs.forEach((b,j)=>b.classList.toggle('on',i===j));$('search').value='';draw();
+ if(old!==i&&i!==2&&!(i===0&&following))area.scrollTop=offsets.get(i)||0;
+}
 tabs.forEach((b,i)=>b.onclick=()=>change(i));
 area.onclick=e=>{let n=e.target.closest('[data-person]')?.dataset.person;if(n){$('member').value=n;$('dir').selectedIndex=0;if(members.some(m=>m.name===n&&m.status!=='retired')){$('dest').value=n;bindRecipient()}change(0)}};
 for(let id of ['member','dir','search'])$(id).oninput=draw;

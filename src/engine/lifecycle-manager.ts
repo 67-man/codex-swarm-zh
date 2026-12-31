@@ -301,7 +301,7 @@ export class LifecycleManager implements ILifecycleManager {
       transientRetryDelayMs: deps.transientRetryDelayMs
     });
     this.roster = new RosterManager({
-      onRosterChanged: (id,briefs,departments)=>this.teams.syncRoster(id,briefs,departments),
+      onRosterChanged: (id,briefs,departments,positions)=>this.teams.syncRoster(id,briefs,departments,positions),
       onFirstAssignments: (id,batch)=>this.teams.startAssignments(id,batch),
       store: this.store,
       appServer: deps.appServer,

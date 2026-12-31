@@ -12,7 +12,7 @@ test("top-level and per-member schema accept all current effort values",()=>{
  const tool=MCP_TOOL_DEFINITIONS.find(t=>t.name==="swarm");
  for(const effort of effortLevels){
    assert(tool.inputSchema.properties.effort.enum.includes(effort));
-   const parsed=parseSwarmToolInput({action:"add",effort,members:[{name:"a",group:"Testing",brief:"A",effort}]});
+   const parsed=parseSwarmToolInput({action:"add",effort,members:[{name:"a",position:"Tester",group:"Testing",brief:"A",effort}]});
    assert.equal(parsed.members[0].effort,effort);assert.equal(parsed.effort,effort);
  }
  assert.throws(()=>parseSwarmToolInput({action:"model",effort:"turbo"}));

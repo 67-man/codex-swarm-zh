@@ -1,7 +1,7 @@
 interface:
   display_name: "蜂群 · Swarm"
   short_description: "跨领域协作与学术研究，用证据矩阵和旋转关系图跟进分工"
-  default_prompt: "用 $swarm 处理当前目标，由主 Agent 选取工作领域、整理共享任务书、取名和分组，谁先交付就先核对谁，持续协作直到验收。"
+  default_prompt: "用 $swarm 处理当前目标，由主 Agent 按成果分组、为每人取名、定岗位并整理任务书，谁先交付就先核对谁，持续协作直到验收。"
   brand_color: "#B1780D"
 policy:
   allow_implicit_invocation: false

@@ -52,7 +52,7 @@ try{
   const props=tools.find(t=>t.name==="swarm").inputSchema.properties;
   assert(!props.n&&!props.tasks&&!props.brief);
   const fields=props.members.items;
-  for(const field of ["name","group"])assert(fields.required.includes(field));
+  for(const field of ["name","group","position","brief"])assert(fields.required.includes(field));
   assert(readFileSync(path.join(plugin,"skills/swarm/agents/openai.yaml"),"utf8").includes("allow_implicit_invocation: false"));
   await assert.rejects(tool("open_board",start),/SWARM_EXPLICIT_REQUEST_REQUIRED/);
   await assert.rejects(tool("open_board",{...start,user_requested:true}),/TEAM_NAME_REQUIRED/);
@@ -88,6 +88,7 @@ try{
   const bad={action:"add",user_requested:true};
   await assert.rejects(tool("swarm",{...bad,members:[{brief:"x",group:"测试"}]}),/MEMBER_NAME_REQUIRED/);
   await assert.rejects(tool("swarm",{...bad,members:[{name:"Kia",brief:"x"}]}),/MEMBER_GROUP_REQUIRED/);
+  await assert.rejects(tool("swarm",{...bad,members:[{name:"Kia",group:"页面改版",brief:"x"}]}),/MEMBER_POSITION_REQUIRED/);
   assert.equal((await tool("team_board")).structuredContent.members.length,1);
   const milestone=JSON.parse((await tool("post_message",{kind:"done",text:"阶段交付"})).content[0].text);
   assert.match(milestone.next_step,/保持活动/);

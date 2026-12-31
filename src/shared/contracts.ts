@@ -231,6 +231,7 @@ export interface MonitorAlertRecord {
 }
 
 export interface SwarmAddMemberSpec {
+  position:string;
   summary?:string;
   unit?:import("./work.js").WorkUnit;
   next_steps?:import("./work.js").NextWork[];
@@ -356,6 +357,7 @@ export interface SwarmModelsOutput {
 }
 
 export interface SwarmAddedMemberView {
+  position:string;
   instance_id: string;
   display_name: string;
   group: string | null;

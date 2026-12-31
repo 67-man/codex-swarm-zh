@@ -191,6 +191,28 @@ The narrator is waiting for new board posts|记录员正在等待新消息
 Opening files needs the app.|需要在应用内打开文件。
 Click a link in the view to open it.|点击视图中的链接即可打开。"""
 words=dict(row.split('|',1) for row in dictionary.splitlines())
+def stable_members(src,file):
+    if file=="hive.js":
+        # Keep the stock tiles and actions. Group by the assigned deliverable
+        # instead of moving a person between sections on every heartbeat.
+        pattern=r"\$\{groupHtml\([^\n]*?activeWorkers\)\}\s*\$\{groupHtml\([^\n]*?standbyWorkers\)\}"
+        src=re.sub(pattern,lambda m:"""${window.SwarmProfile.memberSections(liveWorkers)
+          .map(([name,list])=>groupHtml(esc(name),list)).join('')}""",src,count=1)
+    if file=="app.js":
+        # Each native pane shares the frame's scroll container. Do not carry
+        # the feed's end position into Members, or repin an older paragraph.
+        src=src.replace("  function selectTab(tab, focus = false, byUser = false) {",
+          """  const paneOffsets = new Map();
+  function selectTab(tab, focus = false, byUser = false) {
+    const priorTab=state.tab;
+    if(tab!==priorTab && state.view==='board')paneOffsets.set(priorTab,window.scrollY);""")
+        src=src.replace("if (on && focus) x.focus();","if (on && focus) x.focus({preventScroll:true});")
+        src=src.replace("if (state.snap && tab === 'feed') flushFeedLayout();",
+          """if (state.snap && tab === 'feed') flushFeedLayout();
+    if(tab!==priorTab && state.view==='board' && !(tab==='feed' && state.stick && $('f-autoscroll').checked))
+      window.scrollTo({top:paneOffsets.get(tab)||0,behavior:"instant"});""")
+    return src
+
 def translate(src,file):
     if file=='index.html':
         src=src.replace('<html lang="en">','<html lang="zh-CN">')
@@ -305,4 +327,4 @@ def translate(src,file):
           ? '<span class="msg-av" aria-label="已退出">退</span>' : window.SwarmHive?.avatarHtml ?""")
         # The shared orbit renderer owns the graph in this host.
         src=src.replace("function renderGraph() {","function renderGraph() {\n    if (document.getElementById('sw-comb')) return;")
-    return src
+    return stable_members(src,file)

@@ -47,7 +47,7 @@ import { type SwarmStore, toWebMessageView } from "../store/swarm-store.js";
 import { QUOTA_ERROR_CODES, type TurnDriver } from "./turn-driver.js";
 import { pinnedMessages } from "./board-engine.js";
 import { addresses, memberLabel, validateHandle } from "../shared/worker-name.js";
-import {groupName} from "../shared/team.js";
+import {groupName,memberPosition,staffContext} from "../shared/team.js";
 import {onRoster,workerCount} from "../shared/worker-count.js";
 import { initialCheck } from "./work-coordination.js";
 import { instruction,baseVersion,type WorkUnit,type NextWork } from "../shared/work.js";
@@ -679,6 +679,7 @@ export class RosterManager {
       logicalName: string;
       displayName?:string;
       group:string|null;
+      position:string;
       summary?:string;
       unit?:WorkUnit;
       nextSteps?:NextWork[];
@@ -699,7 +700,7 @@ export class RosterManager {
     if(caller.role==="coordinator"&&caller.swarmId&&this.deps.store.teamState(caller.swarmId)?.workerMode==="native")
       throw Error("NATIVE_ONLY: 请从蜂群原生入口获取 spawn_agent 请求，禁止创建独立线程。");
     if (!input.members?.length || input.name!==undefined) {
-      throw new SwarmError("INVALID_NAME","请主 Agent 在 members 中逐人提供 name、group 和 brief。");
+      throw new SwarmError("INVALID_NAME","请主 Agent 在 members 中逐人提供 name、position、group 和 brief。");
     }
     const seenNames = new Set<string>();
     const specs:ResolvedAddSpec[] = input.members.map((m) => {
@@ -708,6 +709,7 @@ export class RosterManager {
       validateHandle(chosen);
       const logicalName=chosen.toLowerCase();
       const group=m.group===null?null:groupName.parse(m.group);
+      const position=memberPosition.parse(m.position);
       if (seenNames.has(logicalName)) {
         throw new SwarmError("NAME_ALREADY_ACTIVE", `Duplicate member name "${logicalName}" in batch add.`, { name: logicalName });
       }
@@ -716,7 +718,7 @@ export class RosterManager {
       if (!briefText) throw new SwarmError("INVALID_NAME", `Member "${logicalName}" in 'members' requires a non-empty brief.`);
       return {
         logicalName:/^\p{Script=Han}/u.test(logicalName)?"":logicalName,
-        displayName:/^\p{Script=Han}/u.test(logicalName)||chosen!==logicalName?chosen:undefined,group,
+        displayName:/^\p{Script=Han}/u.test(logicalName)||chosen!==logicalName?chosen:undefined,group,position,
         verifier:m.verifier,summary:m.summary,unit:m.unit,nextSteps:m.next_steps,
         briefText,
         forkSource: m.fork?.trim() || undefined,
@@ -814,7 +816,7 @@ export class RosterManager {
 
         return {
           logicalName: item.logicalName,
-          displayName:item.displayName,group:item.group,
+          displayName:item.displayName,group:item.group,position:item.position,
           verifier:item.verifier,summary:item.summary,unit:item.unit,nextSteps:item.nextSteps,
           briefText: item.briefText,
           nextGen,
@@ -900,14 +902,15 @@ export class RosterManager {
         this.coordThreadLookups.delete(swarm.swarmId);
       }
 
-      const briefs=new Map<string,string>(),departments=new Map<string,string>();
+      const briefs=new Map<string,string>(),departments=new Map<string,string>(),positions=new Map<string,string>();
       for(const result of workspaceAndThreads){
         if(result.status!=="fulfilled")continue;
         const {item,member}=result.value;
         briefs.set(member.instanceId,item.briefText.split("\n[任务]\n").at(-1)!.trim());
         if(item.group)departments.set(member.instanceId,item.group);
+        positions.set(member.instanceId,item.position);
       }
-      this.deps.onRosterChanged?.(swarm.swarmId,briefs,departments);
+      this.deps.onRosterChanged?.(swarm.swarmId,briefs,departments,positions);
       const team = this.deps.store.teamState(swarm.swarmId);
       const prepared = workspaceAndThreads.flatMap((result) => {
         if (result.status === "rejected") return [];
@@ -931,7 +934,7 @@ export class RosterManager {
         });
         return [{
           member: this.deps.store.getMemberByInstanceId(swarm.swarmId, member.instanceId)!,
-          group:item.group,verifier: item.verifier,summary:item.summary,unit:item.unit,nextSteps:item.nextSteps,
+          group:item.group,position:item.position,verifier: item.verifier,summary:item.summary,unit:item.unit,nextSteps:item.nextSteps,
           briefText: item.briefText,
           briefSeq: briefRecord.seq,
           threadId
@@ -981,7 +984,7 @@ export class RosterManager {
             ...skillInputs,
             {
               type: "text",
-              text: [assignmentHeader,team ? "使用 @"+memberLabel(item.member)+
+              text: [assignmentHeader,team?staffContext(team,item.member.instanceId):"",team ? "使用 @"+memberLabel(item.member)+
                 " 收发消息，保持此身份和原线程。完成后用 done 给 @coordinator 回报并引用 #"+item.briefSeq+"，附真实证据。受阻用 blocker。当前职责："+team.roles[item.member.instanceId] : "",item.briefText,
                 instruction(team?.brief,item.unit,item.unit?baseVersion(team?.receipts,item.unit):undefined)].filter(Boolean).join("\n\n"),
               text_elements: []
@@ -1018,7 +1021,7 @@ export class RosterManager {
           return {
             instance_id: activeMember.instanceId,
             name: activeMember.logicalName,
-            display_name:memberLabel(activeMember),group:item.group,
+            display_name:memberLabel(activeMember),group:item.group,position:item.position,
             generation: activeMember.generation,
             thread_id: item.threadId,
             model: activeMember.model,

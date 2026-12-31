@@ -1,4 +1,4 @@
-import {groupName} from "../shared/team.js";
+import {groupName,memberPosition} from "../shared/team.js";
 import { z } from "zod/v4";
 import {effortLevels} from "../shared/effort.js";
 import type {
@@ -82,10 +82,11 @@ import {workUnit,nextWork} from "../shared/work.js";
 const swarmAddMemberSchema = z
   .object({
     name: z.string().trim().min(1).max(24).describe("必填。主 Agent 每次即兴取不同的自然英文人名，避免套用固定名单或编号。用户指定中英文名优先。不带 @。"),
-    group: groupName.nullable().describe("必填。主 Agent 按实际职责为每人选择部门或分组名称。同组同名，不同职能分开，已有分类优先。只有用户明确不要分组才填 null。"),
+    position:memberPosition.describe("必填。为这位成员确定一个具体岗位，描述长期职能。岗位和本轮任务分开。主 Agent 按需命名，续派时保留。"),
+    group:groupName.nullable().describe("必填。按共同成果分组，同组的不同岗位必须复用同一组名。优先多人一组，小团队可共用一组。避免把每个岗位建成单人组。独立审查或用户指定可单列，明确不分组才填 null。"),
     verifier: z.boolean().optional().describe("独立复核员设为 true，强制只读。无需用职能给成员命名。"),
     brief: z.string().min(1).describe("首轮任务、范围和验收标准。"),
-    summary:z.string().trim().min(1).max(32).optional().describe("名字下的工作短句。"),
+    summary:z.string().trim().min(1).max(32).optional().describe("单独写目前在做什么。用动宾短句，不重复岗位或组名。"),
     unit:workUnit.optional().describe("按成果指定领域、对象和独立部分。工作领域与部门相互独立。"),
     next_steps:z.array(nextWork).max(8).optional()
       .describe("主动规划同一成员接着处理的具体步骤，依次交付。跨成员依赖用 team_mode assign。省略时首次交付后补一次证据复核；用户只要一轮或另有完整队列时传空数组。"),
@@ -108,7 +109,7 @@ const swarmSchema = z
     user_requested:z.literal(true).optional().describe("add 必填。只有用户明确要求蜂群处理当前目标才可填 true。普通任务、只看面板或已有团队不算。"),
     name: z.string().min(1).toLowerCase().optional().describe("kill 只接受一位在队成员的名字，可用中文名、英文名或原标识。保留原房间、历史和工作目录。"),
     names: z.array(z.string().min(1).toLowerCase()).min(1).optional().describe("批量合并操作的成员名列表。持续团队不支持批量移除。"),
-    members: z.array(swarmAddMemberSchema).min(1).optional().describe("按任务需要加入成员。超过 3 名 worker 只提示并发和额度消耗，不阻止加入，不需要确认。主 Agent 逐人填写 name 和 group，首次派工直接按职能分组。独立复核员传 verifier=true。"),
+    members: z.array(swarmAddMemberSchema).min(1).optional().describe("按任务需要加入成员。超过 3 名 worker 只提示并发和额度消耗，不阻止加入，不需要确认。主 Agent 逐人填写 name、position、group、brief 和 summary。协作完成同一成果的多个岗位用同一个 group。独立复核员传 verifier=true。"),
     all_workers: z.boolean().optional().describe("团队中不允许批量移出。移出一人时只传 name。"),
     fork: z.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
     workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
@@ -136,7 +137,7 @@ const swarmSchema = z
 export const swarmToolInputSchema = swarmSchema
   .superRefine((val, ctx) => {
     if (val.action==="add"&&(!val.members || val.name!==undefined)) {
-      ctx.addIssue({code:"custom",path:["members"],message:"请逐人提供 members，含 name、group 和 brief。"});
+      ctx.addIssue({code:"custom",path:["members"],message:"请逐人提供 members，含 name、position、group 和 brief。"});
     }
     if (val.names !== undefined && val.name !== undefined) {
       ctx.addIssue({
@@ -250,7 +251,7 @@ const WORKER_SWARM_TOOL_DESCRIPTION =
   "Only action='status' is available to workers. Use post_message to collaborate with existing peers. Do not spawn helpers.";
 
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
-  defineTool("swarm", "仅限用户明确启用蜂群的当前目标。禁止因工作复杂、并行或有旧房间自行开启。用 status 查现有团队、title 设分工、add 时传 user_requested=true，由主 Agent 为每人即兴取名并决定所属部门，填 name、group 和 next_steps。有明确成果时加 unit，按实际交付物选择领域并提交检查依据。原生模式 add 返回 awaiting_native_spawn，并未启动。由主会话逐项执行 native_actions 中的 spawn_agent，再用 native_sync 核实；后续执行 followup_task。禁止降级或重复创建。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
+  defineTool("swarm", "仅限用户明确启用蜂群的当前目标。禁止因工作复杂、并行或有旧房间自行开启。用 status 查现有团队、title 设分工、add 时传 user_requested=true，由主 Agent 给每人即兴取名并确定岗位。填 name、position、group、brief、summary，按需预排 next_steps。按共同成果让不同岗位共用组名，不要一人一组。有明确成果时加 unit，按实际交付物选择领域并提交检查依据。原生模式 add 返回 awaiting_native_spawn，并未启动。由主会话逐项执行 native_actions 中的 spawn_agent，再用 native_sync 核实；后续执行 followup_task。禁止降级或重复创建。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
   defineTool("post_message", "仅在已明确授权的蜂群任务内向共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "仅用于已明确开启的目标。主会话派工后持续用 progress 等最早交付，支持原生和独立成员，收起看板也能同步。since 用实际已读序号。按 coordination 核对交付，有缺口立刻对原人 assign，执行尚未交接的 native_actions。lease_renew_needed 只表示等待到期，仍在工作就继续等。不要短轮询。", swarmWaitInputSchema)

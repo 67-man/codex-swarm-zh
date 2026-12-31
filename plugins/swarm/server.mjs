@@ -11261,9 +11261,16 @@ config(en_default());
 // src/shared/team.ts
 var teamName = external_exports.string().trim().min(1).max(36).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 var groupName = external_exports.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
+var memberPosition = external_exports.string().trim().min(1).max(32).regex(/^[^@#\p{Cc}\p{Cf}]+$/u);
 var groupLabel = external_exports.string().trim().max(16).regex(/^[^\p{Cc}\p{Cf}]*$/u);
 var workerMode = external_exports.enum(["native", "independent"]);
 var modeOf = (s) => s.workerMode ?? "independent";
+function assignmentIdentity(position, groups = []) {
+  return [position && "岗位 · " + position, groups.length ? "所属小组 · " + groups.join("、") : ""].filter(Boolean).join("。");
+}
+function staffContext(team, id2) {
+  return assignmentIdentity(team.positions?.[id2], team.groups.filter((g) => g.members.includes(id2)).map((g) => g.name));
+}
 var newTeam = (identity) => ({
   workerMode: identity.workerMode ?? "native",
   brief: identity.brief,
@@ -11283,7 +11290,7 @@ var newTeam = (identity) => ({
 // src/shared/constants.ts
 import os2 from "node:os";
 import path3 from "node:path";
-var CODEX_SWARM_VERSION = "0.2.0-beta.15";
+var CODEX_SWARM_VERSION = "0.2.0-beta.16";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -14228,10 +14235,11 @@ var swarmPlanSchema = external_exports.object({
 }).strict();
 var swarmAddMemberSchema = external_exports.object({
   name: external_exports.string().trim().min(1).max(24).describe("必填。主 Agent 每次即兴取不同的自然英文人名，避免套用固定名单或编号。用户指定中英文名优先。不带 @。"),
-  group: groupName.nullable().describe("必填。主 Agent 按实际职责为每人选择部门或分组名称。同组同名，不同职能分开，已有分类优先。只有用户明确不要分组才填 null。"),
+  position: memberPosition.describe("必填。为这位成员确定一个具体岗位，描述长期职能。岗位和本轮任务分开。主 Agent 按需命名，续派时保留。"),
+  group: groupName.nullable().describe("必填。按共同成果分组，同组的不同岗位必须复用同一组名。优先多人一组，小团队可共用一组。避免把每个岗位建成单人组。独立审查或用户指定可单列，明确不分组才填 null。"),
   verifier: external_exports.boolean().optional().describe("独立复核员设为 true，强制只读。无需用职能给成员命名。"),
   brief: external_exports.string().min(1).describe("首轮任务、范围和验收标准。"),
-  summary: external_exports.string().trim().min(1).max(32).optional().describe("名字下的工作短句。"),
+  summary: external_exports.string().trim().min(1).max(32).optional().describe("单独写目前在做什么。用动宾短句，不重复岗位或组名。"),
   unit: workUnit.optional().describe("按成果指定领域、对象和独立部分。工作领域与部门相互独立。"),
   next_steps: external_exports.array(nextWork).max(8).optional().describe("主动规划同一成员接着处理的具体步骤，依次交付。跨成员依赖用 team_mode assign。省略时首次交付后补一次证据复核；用户只要一轮或另有完整队列时传空数组。"),
   fork: external_exports.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
@@ -14250,7 +14258,7 @@ var swarmSchema = external_exports.object({
   user_requested: external_exports.literal(true).optional().describe("add 必填。只有用户明确要求蜂群处理当前目标才可填 true。普通任务、只看面板或已有团队不算。"),
   name: external_exports.string().min(1).toLowerCase().optional().describe("kill 只接受一位在队成员的名字，可用中文名、英文名或原标识。保留原房间、历史和工作目录。"),
   names: external_exports.array(external_exports.string().min(1).toLowerCase()).min(1).optional().describe("批量合并操作的成员名列表。持续团队不支持批量移除。"),
-  members: external_exports.array(swarmAddMemberSchema).min(1).optional().describe("按任务需要加入成员。超过 3 名 worker 只提示并发和额度消耗，不阻止加入，不需要确认。主 Agent 逐人填写 name 和 group，首次派工直接按职能分组。独立复核员传 verifier=true。"),
+  members: external_exports.array(swarmAddMemberSchema).min(1).optional().describe("按任务需要加入成员。超过 3 名 worker 只提示并发和额度消耗，不阻止加入，不需要确认。主 Agent 逐人填写 name、position、group、brief 和 summary。协作完成同一成果的多个岗位用同一个 group。独立复核员传 verifier=true。"),
   all_workers: external_exports.boolean().optional().describe("团队中不允许批量移出。移出一人时只传 name。"),
   fork: external_exports.string().min(1).optional().describe(MEMBER_FIELD_DESC.fork),
   workspace: workspaceModeEnum.optional().describe(MEMBER_FIELD_DESC.workspace),
@@ -14275,7 +14283,7 @@ var swarmSchema = external_exports.object({
 }).strict();
 var swarmToolInputSchema = swarmSchema.superRefine((val, ctx) => {
   if (val.action === "add" && (!val.members || val.name !== void 0)) {
-    ctx.addIssue({ code: "custom", path: ["members"], message: "请逐人提供 members，含 name、group 和 brief。" });
+    ctx.addIssue({ code: "custom", path: ["members"], message: "请逐人提供 members，含 name、position、group 和 brief。" });
   }
   if (val.names !== void 0 && val.name !== void 0) {
     ctx.addIssue({
@@ -14357,7 +14365,7 @@ function parseSwarmWaitInput(raw) {
 }
 var WORKER_SWARM_TOOL_DESCRIPTION = "Only action='status' is available to workers. Use post_message to collaborate with existing peers. Do not spawn helpers.";
 var MCP_TOOL_DEFINITIONS = [
-  defineTool("swarm", "仅限用户明确启用蜂群的当前目标。禁止因工作复杂、并行或有旧房间自行开启。用 status 查现有团队、title 设分工、add 时传 user_requested=true，由主 Agent 为每人即兴取名并决定所属部门，填 name、group 和 next_steps。有明确成果时加 unit，按实际交付物选择领域并提交检查依据。原生模式 add 返回 awaiting_native_spawn，并未启动。由主会话逐项执行 native_actions 中的 spawn_agent，再用 native_sync 核实；后续执行 followup_task。禁止降级或重复创建。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
+  defineTool("swarm", "仅限用户明确启用蜂群的当前目标。禁止因工作复杂、并行或有旧房间自行开启。用 status 查现有团队、title 设分工、add 时传 user_requested=true，由主 Agent 给每人即兴取名并确定岗位。填 name、position、group、brief、summary，按需预排 next_steps。按共同成果让不同岗位共用组名，不要一人一组。有明确成果时加 unit，按实际交付物选择领域并提交检查依据。原生模式 add 返回 awaiting_native_spawn，并未启动。由主会话逐项执行 native_actions 中的 spawn_agent，再用 native_sync 核实；后续执行 followup_task。禁止降级或重复创建。用 team_mode assign 接续原人。每次回报后查缺口、复验和分配后续工作，不重复建人。也支持 models、model、kill、channel、merge。", swarmSchema),
   defineTool("post_message", "仅在已明确授权的蜂群任务内向共享板发帖。用 @成员名 唤醒原线程处理下一步，支持分组、@#频道和 @all。done 只标记本次交付，房间保持活动。主动跟进复验和返修，勿等待用户反复催促。", postMessageInputSchema),
   defineTool("read_board", "Read sequenced messages from the shared swarm board in ascending #seq order, or inspect member cursor status. Range queries enforce a 16 KB UTF-8 budget and return a note with next since=X when truncated (seqs:[N] exact reads are untruncated). Member cursors advance only on contiguous, unfiltered reads.", readBoardInputSchema),
   defineTool("swarm_wait", "仅用于已明确开启的目标。主会话派工后持续用 progress 等最早交付，支持原生和独立成员，收起看板也能同步。since 用实际已读序号。按 coordination 核对交付，有缺口立刻对原人 assign，执行尚未交接的 native_actions。lease_renew_needed 只表示等待到期，仍在工作就继续等。不要短轮询。", swarmWaitInputSchema)
@@ -14399,8 +14407,8 @@ var teamInput = external_exports.strictObject({
   worker_mode: workerMode.optional().describe("用户选择新增成员方式时用 organize 切换。native 是主会话的原生子智能体，independent 是独立线程。不改变已有成员。"),
   team_name: teamName.optional().describe("首次启用由主 Agent 即兴取英文队名。沿用已有名称，用户指定中英文名优先。"),
   group_label: groupLabel.optional().describe("按任务自选分类称呼，如制作环节、交付模块、研究方向。没有必要就留空。"),
-  groups: external_exports.array(group).max(16).optional().describe("大型任务初次分工时按实际协作关系整理。完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
-  positions: external_exports.record(name, shortText).optional().describe("每位成员在项目中的简短职位，只在详情展示。"),
+  groups: external_exports.array(group).max(16).optional().describe("按共同成果把多个不同岗位的人编为一组。提交完整清单，可跨组协作。成员使用中文名、英文名或原标识。"),
+  positions: external_exports.record(name, shortText).optional().describe("每位成员的固定岗位，在成员卡、详情与关系图提示中展示。续派任务不改变岗位。"),
   current_work: external_exports.record(name, shortText).optional().describe("更新本轮工作短句，包括 coordinator。仅更新显示，不会派发任务。"),
   roles: external_exports.record(name, external_exports.string().trim().min(1).max(320)).optional().describe("按成员标识更新长期职责，包括 coordinator。"),
   tasks: external_exports.array(assignment).min(1).optional().describe("给单人 member 或整个 group 派工。每项仅选一个目标，同一成员按顺序接力。"),
@@ -14452,14 +14460,15 @@ var TeamCoordinator = class {
   }
   // A legacy team may contain independent nicknames. Keep the same threads,
   // messages and duties while using the current @identity everywhere.
-  syncRoster(room2, briefs, departments) {
+  syncRoster(room2, briefs, departments, positions) {
     const state2 = this.store.teamState(room2);
     if (!state2 || state2.closedAt) return;
     const roster = this.store.listMembers(room2, { includeKilled: false });
-    if (!departments?.size && roster.every((m) => state2.names[m.instanceId] === memberLabel(m, state2.names[m.instanceId]) && state2.roles[m.instanceId])) return;
+    if (!departments?.size && !positions?.size && roster.every((m) => state2.names[m.instanceId] === memberLabel(m, state2.names[m.instanceId]) && state2.roles[m.instanceId])) return;
     const current = this.store.getSwarm(room2);
     this.store.changeTeam(room2, this.bridge(room2), void 0, (t) => {
       const live = new Set(roster.map((m) => m.instanceId));
+      for (const [id2, position] of positions ?? []) if (live.has(id2)) (t.positions ??= {})[id2] = position;
       for (const [id2, department] of departments ?? []) {
         if (!live.has(id2)) continue;
         let group2 = t.groups.find((g) => g.name === department);
@@ -14479,9 +14488,11 @@ var TeamCoordinator = class {
   }
   startAssignments(room2, batch) {
     const planned = batch.filter((row) => row.unit || row.nextSteps?.length !== 0);
-    if (!planned.length) return;
+    const single = batch.filter((row) => !row.unit && row.nextSteps?.length === 0 && row.summary);
+    if (!planned.length && !single.length) return;
     this.store.changeTeam(room2, this.bridge(room2), void 0, (t) => {
       const batchId = t.nextId;
+      for (const row of single) (t.work ??= {})[row.member.instanceId] = { text: row.summary, turn: row.member.lastCompletedTurnId };
       for (const entry of planned) {
         const owner = entry.member.instanceId;
         let previous = t.nextId++;
@@ -14542,7 +14553,7 @@ var TeamCoordinator = class {
       team_name: state2.teamName,
       group_label: state2.groupLabel || "",
       worker_mode: modeOf(state2),
-      pending_native: (state2.nativePending ?? []).map((p) => ({ name: p.name, task_name: p.task, group: p.group, summary: p.summary, unit: p.unit })),
+      pending_native: (state2.nativePending ?? []).map((p) => ({ name: p.name, task_name: p.task, group: p.group, position: p.position, summary: p.summary, unit: p.unit })),
       completed: state2.completed,
       closed_at_ms: state2.closedAt,
       groups: state2.groups.map((g) => ({ name: g.name, members: g.members.filter((id2) => room2.status !== "ACTIVE" || live.some((m) => m.instanceId === id2)).map(alias) })).filter((g) => g.members.length),
@@ -14867,7 +14878,7 @@ var TeamCoordinator = class {
         job.baseVersion = base;
       }
       job.briefVersion = t.brief?.version ?? 0;
-      const role = t.roles[m.instanceId] ?? "";
+      const role = [staffContext(t, m.instanceId), t.roles[m.instanceId]].filter(Boolean).join("。");
       const sources = job.sources?.length ? "\n先读前序交付 " + job.sources.map((x) => "#" + x).join("、") + "。" : "";
       const record2 = append({
         swarmId: room2,
@@ -14937,7 +14948,7 @@ var TeamCoordinator = class {
 
 // src/native-panel.ts
 var teamBoardInput = external_exports.strictObject({ view: external_exports.literal("network").optional() });
-var uri = "ui://swarm-zh/v0.2.0-beta.15/board.html";
+var uri = "ui://swarm-zh/v0.2.0-beta.16/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var teamUri = uri.replace("/board.html", "/team.html");
@@ -14958,7 +14969,7 @@ var open = external_exports.strictObject({
   brief: briefPatch.optional().describe("新团队的共享任务书，提供 goal、criteria、areas 和必要的 rules。"),
   worker_mode: workerMode.optional().describe("仅新建时可选。默认 native 原生子智能体，用户选择独立线程时传 independent。已有房间按看板选择。"),
   team_name: teamName.optional().describe("新建必填。主 Agent 根据任务现场创作一个新颖的英文队名，不套用固定词库。尊重用户指定的中英文名。"),
-  group_label: groupLabel.optional().describe("主 Agent 结合任务决定分类称呼。部门名称在 add 时逐人填 group。"),
+  group_label: groupLabel.optional().describe("主 Agent 按共同成果决定小组或部门的称呼。add 时每人分别填 position 和 group。"),
   team_mode: external_exports.literal(true).optional().describe("兼容已有接口，不能替代用户明确要求。")
 });
 function requireRequest(requested) {
@@ -15053,7 +15064,7 @@ var tools = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: teamMeta
   },
-  { name: "team_mode", title: "持续团队", description: "仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。guide 查领域工作指南，专业学术研究用 area=academic 获取 12 种研究任务，将所选 track 写入 unit。brief 更新共享任务书，assign 可用 unit 标记对象、部分与验收方式。handover 只读核对原人、任务依赖和分领域成果记录，绝不自动恢复。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。", inputSchema: schema(teamInput), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
+  { name: "team_mode", title: "持续团队", description: "仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。guide 查领域工作指南，专业学术研究用 area=academic 获取 12 种研究任务，将所选 track 写入 unit。brief 更新共享任务书，assign 可用 unit 标记对象、部分与验收方式。handover 只读核对原人、任务依赖和分领域成果记录，绝不自动恢复。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人共同交付时用 organize 的 groups 把不同岗位编入同组。positions 是个人岗位，current_work 是当前工作。不要按职位一人建一组。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。", inputSchema: schema(teamInput), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
   { name: "finish_swarm", description: "仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。", inputSchema: schema(finish), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
   { name: "resume_after_auth", description: "Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.", inputSchema: schema(recovery), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "direct_message", description: "Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.", inputSchema: schema(direct), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
@@ -15474,6 +15485,7 @@ var NativePanel = class {
         if (!m || typeof m.brief !== "string" || !m.brief.trim() || m.model_provider || m.fork || m.skills || m.sandbox === "danger-full-access") throw Error("Provide an explicit, scoped worker brief. No provider change, fork, skills or full access.");
         if (typeof m.name !== "string" || !m.name.trim()) throw Error("MEMBER_NAME_REQUIRED: 请主 Agent 给每位成员现场取名后填写 name。");
         if (m.group !== null && !groupName.safeParse(m.group).success) throw Error("MEMBER_GROUP_REQUIRED: 请主 Agent 按每人实际职责给出部门或分组名称 group。只有用户明确不要分类才传 null。");
+        if (!memberPosition.safeParse(m.position).success) throw Error("MEMBER_POSITION_REQUIRED: 请为每位成员填写具体岗位 position。多个岗位协作时共用组名 group，当前任务另填 summary。");
         m.brief = policy + (m.verifier ? "\n" + reviewPolicy : "") + "\n[任务]\n" + m.brief;
         m.mcp_allowlist = [];
         if (m.verifier || m.sandbox !== "workspace-write" || /^verifier/i.test(m.name)) m.sandbox = "read-only";
@@ -15580,6 +15592,7 @@ var NativeAgents = class {
         key,
         name: m.name,
         group: m.group,
+        position: memberPosition.parse(m.position),
         brief: m.brief,
         summary: m.summary,
         verifier: m.verifier,
@@ -15616,12 +15629,12 @@ var NativeAgents = class {
       "Post concise evidence with post_message and use @name to request action. ",
       ""
     ) + p.brief.slice(split);
-    return { tool: "spawn_agent", name: p.name, arguments: {
+    return { tool: "spawn_agent", name: p.name, position: p.position, group: p.group, arguments: {
       task_name: p.task,
       fork_turns: "none",
       model: p.model,
       reasoning_effort: p.effort,
-      message: "你是 " + p.name + (p.group ? "（" + p.group + "）" : "") + "。只处理当前任务。" + (p.owned.length ? "仅可写入这些路径：" + p.owned.join("、") : "只读，不修改任何文件。") + "\n" + task + instruction(t.brief, p.unit, p.baseVersion) + footer(p.task)
+      message: "你是 " + p.name + "。" + assignmentIdentity(p.position, p.group ? [p.group] : []) + "。只处理当前任务。" + (p.owned.length ? "仅可写入这些路径：" + p.owned.join("、") : "只读，不修改任何文件。") + "\n" + task + instruction(t.brief, p.unit, p.baseVersion) + footer(p.task)
     } };
   }
   next(m) {
@@ -15651,7 +15664,7 @@ var NativeAgents = class {
       if (!message) continue;
       out.push({ tool: "followup_task", name: memberLabel(m), seq: message.seq, arguments: {
         target: b.path,
-        message: "在原职责和权限内继续。下列为团队消息 #" + message.seq + "。\n" + this.handoff(m, message, s) + footer(b.task + "_" + message.seq)
+        message: "在原职责和权限内继续。" + staffContext(s, instance2) + "\n下列为团队消息 #" + message.seq + "。\n" + this.handoff(m, message, s) + footer(b.task + "_" + message.seq)
       } });
     }
     return out;
@@ -15781,7 +15794,12 @@ var NativeAgents = class {
         if (p.summary) (t.work ??= {})[member.instanceId] = { text: p.summary, turn: null };
       });
       this.store.updateMemberRuntime(c.room, member.instanceId, { waitSince: brief.seq, lastDeliveredSeq: brief.seq, lastReadSeq: brief.seq });
-      this.teams.syncRoster(c.room, /* @__PURE__ */ new Map([[member.instanceId, full]]), p.group ? /* @__PURE__ */ new Map([[member.instanceId, p.group]]) : void 0);
+      this.teams.syncRoster(
+        c.room,
+        /* @__PURE__ */ new Map([[member.instanceId, full]]),
+        p.group ? /* @__PURE__ */ new Map([[member.instanceId, p.group]]) : void 0,
+        p.position ? /* @__PURE__ */ new Map([[member.instanceId, p.position]]) : void 0
+      );
       this.teams.startAssignments(c.room, [{ member, briefSeq: brief.seq, briefText: p.brief, summary: p.summary, unit: p.unit, briefVersion: p.briefVersion, baseVersion: p.baseVersion, nextSteps: p.next }]);
     });
   }
@@ -17882,7 +17900,7 @@ var RosterManager = class {
     if (caller.role === "coordinator" && caller.swarmId && this.deps.store.teamState(caller.swarmId)?.workerMode === "native")
       throw Error("NATIVE_ONLY: 请从蜂群原生入口获取 spawn_agent 请求，禁止创建独立线程。");
     if (!input.members?.length || input.name !== void 0) {
-      throw new SwarmError("INVALID_NAME", "请主 Agent 在 members 中逐人提供 name、group 和 brief。");
+      throw new SwarmError("INVALID_NAME", "请主 Agent 在 members 中逐人提供 name、position、group 和 brief。");
     }
     const seenNames = /* @__PURE__ */ new Set();
     const specs = input.members.map((m) => {
@@ -17891,6 +17909,7 @@ var RosterManager = class {
       validateHandle(chosen);
       const logicalName = chosen.toLowerCase();
       const group2 = m.group === null ? null : groupName.parse(m.group);
+      const position = memberPosition.parse(m.position);
       if (seenNames.has(logicalName)) {
         throw new SwarmError("NAME_ALREADY_ACTIVE", `Duplicate member name "${logicalName}" in batch add.`, { name: logicalName });
       }
@@ -17901,6 +17920,7 @@ var RosterManager = class {
         logicalName: new RegExp("^\\p{Script=Han}", "u").test(logicalName) ? "" : logicalName,
         displayName: new RegExp("^\\p{Script=Han}", "u").test(logicalName) || chosen !== logicalName ? chosen : void 0,
         group: group2,
+        position,
         verifier: m.verifier,
         summary: m.summary,
         unit: m.unit,
@@ -17985,6 +18005,7 @@ var RosterManager = class {
           logicalName: item.logicalName,
           displayName: item.displayName,
           group: item.group,
+          position: item.position,
           verifier: item.verifier,
           summary: item.summary,
           unit: item.unit,
@@ -18065,14 +18086,15 @@ var RosterManager = class {
         this.batchCoordThreadLookups.delete(swarm.swarmId);
         this.coordThreadLookups.delete(swarm.swarmId);
       }
-      const briefs = /* @__PURE__ */ new Map(), departments = /* @__PURE__ */ new Map();
+      const briefs = /* @__PURE__ */ new Map(), departments = /* @__PURE__ */ new Map(), positions = /* @__PURE__ */ new Map();
       for (const result2 of workspaceAndThreads) {
         if (result2.status !== "fulfilled") continue;
         const { item, member } = result2.value;
         briefs.set(member.instanceId, item.briefText.split("\n[任务]\n").at(-1).trim());
         if (item.group) departments.set(member.instanceId, item.group);
+        positions.set(member.instanceId, item.position);
       }
-      this.deps.onRosterChanged?.(swarm.swarmId, briefs, departments);
+      this.deps.onRosterChanged?.(swarm.swarmId, briefs, departments, positions);
       const team = this.deps.store.teamState(swarm.swarmId);
       const prepared = workspaceAndThreads.flatMap((result2) => {
         if (result2.status === "rejected") return [];
@@ -18097,6 +18119,7 @@ var RosterManager = class {
         return [{
           member: this.deps.store.getMemberByInstanceId(swarm.swarmId, member.instanceId),
           group: item.group,
+          position: item.position,
           verifier: item.verifier,
           summary: item.summary,
           unit: item.unit,
@@ -18147,6 +18170,7 @@ var RosterManager = class {
               type: "text",
               text: [
                 assignmentHeader,
+                team ? staffContext(team, item.member.instanceId) : "",
                 team ? "使用 @" + memberLabel(item.member) + " 收发消息，保持此身份和原线程。完成后用 done 给 @coordinator 回报并引用 #" + item.briefSeq + "，附真实证据。受阻用 blocker。当前职责：" + team.roles[item.member.instanceId] : "",
                 item.briefText,
                 instruction(team?.brief, item.unit, item.unit ? baseVersion(team?.receipts, item.unit) : void 0)
@@ -18180,6 +18204,7 @@ var RosterManager = class {
             name: activeMember.logicalName,
             display_name: memberLabel(activeMember),
             group: item.group,
+            position: item.position,
             generation: activeMember.generation,
             thread_id: item.threadId,
             model: activeMember.model,
@@ -19961,7 +19986,7 @@ var LifecycleManager = class {
       transientRetryDelayMs: deps.transientRetryDelayMs
     });
     this.roster = new RosterManager({
-      onRosterChanged: (id2, briefs, departments) => this.teams.syncRoster(id2, briefs, departments),
+      onRosterChanged: (id2, briefs, departments, positions) => this.teams.syncRoster(id2, briefs, departments, positions),
       onFirstAssignments: (id2, batch) => this.teams.startAssignments(id2, batch),
       store: this.store,
       appServer: deps.appServer,

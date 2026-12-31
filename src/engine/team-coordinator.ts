@@ -4,7 +4,7 @@ import {memberWork,projectView,recordReceipt,lockOwner,reviewReason} from "./wor
 import {missingReceipt,openBlockers} from "./coordination.js";
 import {COORDINATOR_INSTANCE_ID as LEAD} from "../shared/constants.js";
 import type {MemberRecord, SwarmRecord} from "../shared/contracts.js";
-import {teamName,groupName,groupLabel,workerMode,modeOf,type TeamState,type TeamJob,type TeamIdentity} from "../shared/team.js";
+import {teamName,groupName,groupLabel,workerMode,modeOf,staffContext,type TeamState,type TeamJob,type TeamIdentity} from "../shared/team.js";
 export {teamName,groupName,groupLabel};
 import type {SwarmStore} from "../store/swarm-store.js";
 import type {WakeupScheduler} from "./wakeup-scheduler.js";
@@ -37,8 +37,8 @@ export const teamInput = z.strictObject({
   worker_mode:workerMode.optional().describe("用户选择新增成员方式时用 organize 切换。native 是主会话的原生子智能体，independent 是独立线程。不改变已有成员。"),
   team_name:teamName.optional().describe("首次启用由主 Agent 即兴取英文队名。沿用已有名称，用户指定中英文名优先。"),
   group_label:groupLabel.optional().describe("按任务自选分类称呼，如制作环节、交付模块、研究方向。没有必要就留空。"),
-  groups:z.array(group).max(16).optional().describe("大型任务初次分工时按实际协作关系整理。完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
-  positions:z.record(name,shortText).optional().describe("每位成员在项目中的简短职位，只在详情展示。"),
+  groups:z.array(group).max(16).optional().describe("按共同成果把多个不同岗位的人编为一组。提交完整清单，可跨组协作。成员使用中文名、英文名或原标识。"),
+  positions:z.record(name,shortText).optional().describe("每位成员的固定岗位，在成员卡、详情与关系图提示中展示。续派任务不改变岗位。"),
   current_work:z.record(name,shortText).optional().describe("更新本轮工作短句，包括 coordinator。仅更新显示，不会派发任务。"),
   roles:z.record(name,z.string().trim().min(1).max(320)).optional().describe("按成员标识更新长期职责，包括 coordinator。"),
   tasks:z.array(assignment).min(1).optional().describe("给单人 member 或整个 group 派工。每项仅选一个目标，同一成员按顺序接力。"),
@@ -88,16 +88,17 @@ export class TeamCoordinator {
 
   // A legacy team may contain independent nicknames. Keep the same threads,
   // messages and duties while using the current @identity everywhere.
-  syncRoster(room:string,briefs?:Map<string,string>,departments?:Map<string,string>) {
+  syncRoster(room:string,briefs?:Map<string,string>,departments?:Map<string,string>,positions?:Map<string,string>) {
     const state=this.store.teamState(room);
     if (!state || state.closedAt) return;
     const roster=this.store.listMembers(room,{includeKilled:false});
-    if (!departments?.size && roster.every(m => state.names[m.instanceId]===memberLabel(m,state.names[m.instanceId]) && state.roles[m.instanceId])) return;
+    if (!departments?.size && !positions?.size && roster.every(m => state.names[m.instanceId]===memberLabel(m,state.names[m.instanceId]) && state.roles[m.instanceId])) return;
     const current=this.store.getSwarm(room)!;
     this.store.changeTeam(room,this.bridge(room),undefined,t=>{
       // Match the coordinator's order, independent of thread startup and storage order.
       // Include one-shot members even when they have no follow-up jobs.
       const live=new Set(roster.map(m=>m.instanceId));
+      for(const [id,position] of positions??[])if(live.has(id))(t.positions??={})[id]=position;
       for(const [id,department] of departments??[]){
         if(!live.has(id))continue;
         let group=t.groups.find(g=>g.name===department);
@@ -117,9 +118,11 @@ export class TeamCoordinator {
   startAssignments(room:string,batch:Array<{member:MemberRecord;briefSeq:number;briefText:string;
     summary?:string;unit?:WorkUnit;nextSteps?:NextWork[];briefVersion?:number;baseVersion?:number}>) {
     const planned=batch.filter(row=>row.unit||row.nextSteps?.length!==0);
-    if(!planned.length)return;
+    const single=batch.filter(row=>!row.unit&&row.nextSteps?.length===0&&row.summary);
+    if(!planned.length&&!single.length)return;
     this.store.changeTeam(room,this.bridge(room),undefined,t=>{
       const batchId=t.nextId;
+      for(const row of single)(t.work??={})[row.member.instanceId]={text:row.summary!,turn:row.member.lastCompletedTurnId};
       for(const entry of planned){
         const owner=entry.member.instanceId;
         let previous=t.nextId++;
@@ -158,7 +161,7 @@ export class TeamCoordinator {
       project_work:projectView(state),
       last_checkpoint:state.checkpoint?.head===room.headSeq?state.checkpoint:undefined,
       team_name:state.teamName,group_label:state.groupLabel||"",worker_mode:modeOf(state),
-      pending_native:(state.nativePending??[]).map(p=>({name:p.name,task_name:p.task,group:p.group,summary:p.summary,unit:p.unit})) ,
+      pending_native:(state.nativePending??[]).map(p=>({name:p.name,task_name:p.task,group:p.group,position:p.position,summary:p.summary,unit:p.unit})) ,
       completed:state.completed, closed_at_ms:state.closedAt,
       groups:state.groups.map(g=>({name:g.name,members:g.members
         .filter(id=>room.status!=="ACTIVE"||live.some(m=>m.instanceId===id)).map(alias)})).filter(g=>g.members.length),
@@ -441,7 +444,7 @@ export class TeamCoordinator {
         job.baseVersion=base;
       }
       job.briefVersion=t.brief?.version??0;
-      const role=t.roles[m.instanceId]??"";
+      const role=[staffContext(t,m.instanceId),t.roles[m.instanceId]].filter(Boolean).join("。");
       const sources=job.sources?.length?"\n先读前序交付 "+job.sources.map(x=>"#"+x).join("、")+"。":"";
       const record=append({swarmId:room,kind:"contract",senderName:"coordinator",senderInstanceId:LEAD,
         text:"@"+(m.profile?.name??m.logicalName)+" [团队任务 T"+job.id+"] "+job.text+

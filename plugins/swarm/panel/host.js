@@ -15,7 +15,7 @@
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
     const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:state.members.length,rosterSize:state.members.length,sidebarButton:get("codex-expand")?.textContent.trim(),tab:active.dataset.tab,mode,
-      workerMode:state.team?.worker_mode,nativeWorkers:state.members.filter(m=>m.worker_mode==="native").length,teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"orbit",graphBuild:"0.2.0-beta.15",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-links"),groupCount:state.team?.groups?.length||0,graphGroups:document.querySelectorAll("#sw-comb .sc-group").length,filtered:!!window.SwarmScope.name,
+      workerMode:state.team?.worker_mode,nativeWorkers:state.members.filter(m=>m.worker_mode==="native").length,teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"orbit",graphBuild:"0.2.0-beta.16",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-links"),groupCount:state.team?.groups?.length||0,graphGroups:document.querySelectorAll("#sw-comb .sc-group").length,filtered:!!window.SwarmScope.name,
       graphMotion:get("sw-comb")?.dataset.motion,flowLinks:document.querySelectorAll("#sw-comb .sc-current").length,graphBees:document.querySelectorAll("#sw-comb .sp-bee").length,graphControls:document.querySelectorAll("#sw-comb input,#sw-comb .sc-transport").length,combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
       teamBees:document.querySelectorAll("#sw-team .tm-person img.tm-bee").length,effortRow:!!document.querySelector(".tm-effort")?.offsetHeight,effortCount:document.querySelectorAll(".tm-effort").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
@@ -84,7 +84,9 @@
     if(!state.room)state.room=d.room;
     if(d.team&&state.team&&d.team.revision<state.team.revision)return;
     if(state.archived&&!d.archived&&state.team?.closed_at_ms)return;
-    if(d.after===0&&state.last>0&&d.total<state.last){state.posts=[];state.last=0}
+    // Delayed host notifications can repeat the original zero-cursor
+    // response long after polling has delivered newer immutable posts.
+    if(d.total<state.last)return;
     if(d.after>state.last)throw Error("缺少较早的消息");
     const identities=JSON.stringify(d.members.map(m=>[m.route,m.name,m.instance_id,m.status==="retired"]));
     if(rosterKey!==identities&&state.posts.length)
@@ -111,7 +113,11 @@
       get("codex-body").readOnly=true;get("codex-send").disabled=true;
       get("codex-error").textContent="原收件人已离队。无法发送，可先复制草稿。";
     }
-    const mark=JSON.stringify([state.members,state.title,state.last,state.archived,d.team?.revision]);
+    // The host's original feed does not render internal team revisions.
+    // Avoid re-ingesting the whole message history for an invisible change.
+    const mark=JSON.stringify([state.members.map(m=>[m.instance_id,m.name,m.agent_id,m.model,m.effort,
+      m.reported_effort,m.next_settings,m.status,m.lastRead,m.wake,m.workspace,m.task]),
+      state.title,state.last,state.archived,d.team?.groups]);
     if(mark!==lastChange){version++;lastChange=mark}
     if(rosterChanged&&loaded){
       document.dispatchEvent(new CustomEvent("swarm-roster-change",{detail:adapted()}));

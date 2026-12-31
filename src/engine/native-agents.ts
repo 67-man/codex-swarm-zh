@@ -7,7 +7,7 @@ import type {IAppServerClient,MemberRecord,SwarmToolInput} from "../shared/contr
 import {canonicalizePath,findOverlappingOwnedPaths,normalizeRepoRelativePath} from "../shared/paths.js";
 import {addresses,memberLabel,validateHandle} from "../shared/worker-name.js";
 import {workerCount} from "../shared/worker-count.js";
-import {modeOf,type NativePlan,type NativeWorker,type TeamState} from "../shared/team.js";
+import {modeOf,assignmentIdentity,memberPosition,staffContext,type NativePlan,type NativeWorker,type TeamState} from "../shared/team.js";
 import {effortValue} from "../shared/effort.js";
 import {COORDINATOR_INSTANCE_ID as LEAD} from "../shared/constants.js";
 import type {SwarmStore} from "../store/swarm-store.js";
@@ -72,7 +72,7 @@ export class NativeAgents {
       if(write&&(!owned.length||findOverlappingOwnedPaths(owned,leases).length))
         throw Error("OWNED_PATHS_CONFLICT: 需要明确且不重叠的工作路径。");
       if(owned.length)leases.push({instanceId:key,patterns:owned});
-      return {task,key,name:m.name,group:m.group,brief:m.brief,summary:m.summary,verifier:m.verifier,
+      return {task,key,name:m.name,group:m.group,position:memberPosition.parse(m.position),brief:m.brief,summary:m.summary,verifier:m.verifier,
         unit:m.unit,briefVersion:t.brief?.version??0,baseVersion:m.unit?baseVersion(t.receipts,m.unit):undefined,
         model:m.model??input.model,effort:m.effort??input.effort,owned,next:m.next_steps,created:Date.now()};
     });
@@ -90,9 +90,9 @@ export class NativeAgents {
     const split=p.brief.indexOf("\n[任务]\n");
     const task=split<0?p.brief:p.brief.slice(0,split).replace(
       "Post concise evidence with post_message and use @name to request action. ","")+p.brief.slice(split);
-    return {tool:"spawn_agent",name:p.name,arguments:{task_name:p.task,fork_turns:"none",
+    return {tool:"spawn_agent",name:p.name,position:p.position,group:p.group,arguments:{task_name:p.task,fork_turns:"none",
       model:p.model,reasoning_effort:p.effort,
-      message:"你是 "+p.name+(p.group?"（"+p.group+"）":"")+"。只处理当前任务。"+
+      message:"你是 "+p.name+"。"+assignmentIdentity(p.position,p.group?[p.group]:[])+"。只处理当前任务。"+
         (p.owned.length?"仅可写入这些路径："+p.owned.join("、"):"只读，不修改任何文件。")+
         "\n"+task+instruction(t.brief,p.unit,p.baseVersion)+footer(p.task)}};
   }
@@ -126,7 +126,7 @@ export class NativeAgents {
       const message=this.next(m);
       if(!message)continue;
       out.push({tool:"followup_task",name:memberLabel(m),seq:message.seq,arguments:{
-        target:b.path,message:"在原职责和权限内继续。下列为团队消息 #"+message.seq+"。\n"+this.handoff(m,message,s)+footer(b.task+"_"+message.seq)}});
+        target:b.path,message:"在原职责和权限内继续。"+staffContext(s,instance)+"\n下列为团队消息 #"+message.seq+"。\n"+this.handoff(m,message,s)+footer(b.task+"_"+message.seq)}});
     }
     return out;
   }
@@ -225,7 +225,8 @@ export class NativeAgents {
         if(p.summary)(t.work??={})[member.instanceId]={text:p.summary,turn:null};
       });
       this.store.updateMemberRuntime(c.room,member.instanceId,{waitSince:brief.seq,lastDeliveredSeq:brief.seq,lastReadSeq:brief.seq});
-      this.teams.syncRoster(c.room,new Map([[member.instanceId,full]]),p.group?new Map([[member.instanceId,p.group]]):undefined);
+      this.teams.syncRoster(c.room,new Map([[member.instanceId,full]]),p.group?new Map([[member.instanceId,p.group]]):undefined,
+        p.position?new Map([[member.instanceId,p.position]]):undefined);
       this.teams.startAssignments(c.room,[{member,briefSeq:brief.seq,briefText:p.brief,summary:p.summary,unit:p.unit,briefVersion:p.briefVersion,baseVersion:p.baseVersion,nextSteps:p.next}]);
     });
   }

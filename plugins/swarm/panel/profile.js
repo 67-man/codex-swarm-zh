@@ -58,7 +58,18 @@
 .sp-sheet .sp-feedback{font-size:12px;line-height:1.35;color:var(--sp-hint);padding:5px 16px;overflow-wrap:anywhere}
 .sp-sheet .sp-feedback.sp-bad{color:var(--sw-error,var(--warn,#c85326))}
 #members .sp-enabled .o2-mcol>:not(.o2-mhead):not(.sp-now),#members .sp-enabled .o2-mright{display:none!important}
-#members .sp-now{color:var(--sw-fg-muted);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+  #members .sp-now{color:var(--sw-fg-muted);font-size:12px;line-height:1.55;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #members .sp-enabled .o2-mcol{min-width:0}
+  #members .o2-mgroup[data-department]{background:color-mix(in srgb,var(--dept) 6%,var(--sw-card,Canvas));
+    border:1px solid color-mix(in srgb,var(--dept) 25%,transparent);border-radius:13px;margin-bottom:12px;overflow:hidden}
+  #members .o2-mgroup[data-department] .o2-msec{font-size:12px;letter-spacing:normal;padding:7px 12px;
+    color:var(--dept);background:color-mix(in srgb,var(--dept) 9%,transparent)}
+  #members .o2-mgroup[data-department] .o2-msec:before{content:"";width:7px;height:7px;background:var(--dept);border-radius:3px}
+  #members .o2-mgroup[data-department] .o2-mrow.bees{margin:0;column-gap:8px}
+  #members .o2-mgroup[data-department] .o2-mrow.bees:hover{background:color-mix(in srgb,var(--dept) 9%,transparent)}
+  #members .o2-mgroup[data-department] .o2-mrow+.o2-mrow{border-top:1px solid color-mix(in srgb,var(--dept) 11%,transparent)}
+  #members .sp-enabled .o2-mwho{min-width:0;max-width:100%;flex-wrap:nowrap}
+  #members .sp-enabled .o2-mstat{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #members .sp-enabled,.msg-av.bee{cursor:pointer}
 @media(max-width:340px){.sp-sheet .sp-main{padding:10px 12px;gap:8px}.sp-sheet .sp-head,.sp-sheet .sp-foot{padding:9px 12px;gap:6px}}
 `;
@@ -330,7 +341,7 @@
     const custom=m.position&&m.position!==m.role?m.position:"";
     if(editable){
       if(!lead)rename=ui.field("名字",m.name,24,"中文或英文，可用 @ 点名");
-      job=ui.field("职位",custom,32,m.role||"可选");
+      job=ui.field("岗位",custom,32,lead?"协调者":"这位成员负责的专业职能");
       work=ui.field("当前工作",m.work_note||"",32,activity(m,d));
       if(!lead&&d.team){
         const label=d.team.group_label||"协作分类",chosen=new Set(m.groups);
@@ -394,16 +405,27 @@
   function reflect(){
     if(!current?.profile_editor)return;
     const entries=people(current);
+    document.querySelectorAll("#members .o2-mgroup .o2-msec>span").forEach(title=>{
+      const group=title.textContent;
+      const box=title.closest(".o2-mgroup");
+      if(!current.team?.groups?.some(g=>g.name===group))return;
+      if(box.dataset.department!==group)box.dataset.department=group;
+      box.style.setProperty("--dept",window.SwarmScope.tone(group));
+    });
     document.querySelectorAll("#members [data-open-member]").forEach(row=>{
       const n=row.getAttribute("data-open-member"),m=entries.find(x=>x.name===n||x.route===n);
       if(!m)return;
       const head=row.querySelector(".o2-mhead");if(!head)return;
       let line=row.querySelector(".sp-now");
       if(!line){line=el("div","sp-now");head.after(line)}
-      const next=[window.SwarmScope.labels(m.name).join(" / "),activity(m,current)].filter(Boolean).join(" · ");
+      const primary=row.closest(".o2-mgroup")?.dataset.department;
+      const next=[m.position&&m.position!==m.role?m.position:null,window.SwarmScope.labels(m.name).filter(n=>n!==primary).join(" / "),activity(m,current)].filter(Boolean).join(" · ");
       if(line.textContent!==next)set(line,next);
       row.classList.add("sp-enabled");
-      row.title="查看 "+m.name+" 的资料和分工";
+      const label="查看 "+m.name+" 的资料和分工\n"+next;
+      const hay=[m.name,m.position,...m.groups,m.model,m.state,m.current_work,m.task].filter(Boolean).join(" ");
+      if(row.dataset.mhay!==hay)row.dataset.mhay=hay;
+      if(row.title!==label)row.title=label;
     });
   }
   let observer;
@@ -426,5 +448,11 @@
     if(!n||!people(current).some(x=>x.name===n||x.route===n||x.agent_id===n))return;
     e.preventDefault();e.stopImmediatePropagation();open(n);
   },true);
-  window.SwarmProfile=Object.freeze({activity,people,clip,open,editTeam,editGroups,bind,bee,el,button,status});
+  function memberSections(entries){
+    const map=new Map(entries);
+    const list=entries.map(([name])=>({name}));
+    return window.SwarmIdentity.sections(list,current?.team?.groups,window.SwarmScope.name)
+      .map(([name,members])=>[name,members.map(m=>[m.name,map.get(m.name)])]);
+  }
+  window.SwarmProfile=Object.freeze({activity,people,clip,open,editTeam,editGroups,bind,bee,el,button,status,memberSections});
 })();

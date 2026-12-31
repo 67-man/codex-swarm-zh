@@ -60,7 +60,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
    try:
     if api.stage=='add':
      api.stage='spawn'
-     out=tool("swarm",action="add",user_requested=True,members=[dict(name="Talia",group="QA",brief="Only inspect the first issue, reply with evidence.",summary="初查",next_steps=[])])
+     out=tool("swarm",action="add",user_requested=True,members=[dict(name="Talia",group="QA",position="复核员",brief="Only inspect the first issue, reply with evidence.",summary="初查",next_steps=[])])
     elif api.stage=='spawn':
      api.stage='sync';out=action()
     elif api.stage=='sync':

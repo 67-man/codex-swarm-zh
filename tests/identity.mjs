@@ -332,3 +332,16 @@ test("a small three-person department shows each individual and preserves intern
   assert.equal(view.packs[1].compact,false);
   assert.equal(net.traffic([{from:"Ben",to:"小雨"},{from:"小雨",to:"Rin"}],view.index).size,2);
 });
+
+test("departments keep a single person per identity across status changes, with cross-team access",()=>{
+  const {sections}=loadIdentity().SwarmIdentity;
+  const groups=[{name:"设计交付",members:["Alice","Ben"]},{name:"用户体验",members:["Ben","小雨"]}];
+  const spec=(people,focus)=>JSON.parse(JSON.stringify(sections(people,groups,focus).map(([g,v])=>[g,v.map(x=>x.name)])));
+  const rows=[...roster,{name:"Dawn"},{name:"Old",status:"retired"}];
+  const usual=[["设计交付",["Alice","Ben"]],["用户体验",["小雨"]],["未分组",["Dawn"]]];
+  assert.deepEqual(spec(rows),usual);
+  assert.deepEqual(spec(rows.map((v,i)=>({...v,state:i%2?"standby":"working",position:"Editor",last_post_seq:9-i}))),usual);
+  assert.deepEqual(spec(rows,"用户体验"),[["用户体验",["Ben","小雨"]]]);
+  assert.deepEqual(spec(rows,"设计交付"),[["设计交付",["Alice","Ben"]]]);
+  assert.deepEqual(spec([{name:"coordinator"}]),[]);
+});

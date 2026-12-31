@@ -20,7 +20,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
  --sc-bg:var(--sw-bg,var(--bg,Canvas));--sc-border:var(--sw-line,var(--line,#8884));
  --sc-hover-fg:light-dark(#895130,#edc4a0);
  color:var(--sc-fg);font-size:13px;line-height:1.4}
-#sw-comb{position:relative;min-width:0;max-width:100%;width:100%;overflow:auto;scrollbar-width:thin;
+#sw-comb{position:relative;scrollbar-gutter:stable;overflow-anchor:none;min-width:0;max-width:100%;width:100%;overflow:auto;scrollbar-width:thin;
  isolation:isolate;background:transparent;overscroll-behavior:contain;scrollbar-color:var(--sc-border) transparent}
 #sw-comb *{box-sizing:border-box}
 #sw-comb .sc-scene{position:relative;isolation:isolate;margin:0 auto}
@@ -64,9 +64,9 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
 #sw-comb .sc-group{position:absolute;display:flex;gap:3px;align-items:center;justify-content:center;
  background:transparent;border:none;box-shadow:none;cursor:pointer;margin:0;padding:0 3px;
  border-radius:6px;color:var(--sc-muted);font-family:inherit;font-weight:500;font-size:11.5px;line-height:1.3;min-width:0}
-#sw-comb .sc-department{fill:none;stroke-width:1.05;stroke:var(--sc-accent);pointer-events:none;
- opacity:.53;transition:opacity .16s}
-#sw-comb .sc-department.sc-emphasis{opacity:.94}
+#sw-comb .sc-department{fill:var(--sc-accent);fill-opacity:.10;stroke-width:1.1;stroke:var(--sc-accent);stroke-opacity:.60;pointer-events:none;
+ opacity:.89;transition:opacity .16s,fill-opacity .16s}
+#sw-comb .sc-department.sc-emphasis{opacity:1;fill-opacity:.17}
 #sw-comb .sc-department.sc-faint{opacity:.22}
 #sw-comb .sc-group,#sw-comb .sc-group.sc-compact{color:var(--sc-accent);font-weight:650}
 #sw-comb .sc-group .sc-label:before{content:"";display:inline-block;width:5.5px;height:5.5px;vertical-align:2px;
@@ -222,7 +222,17 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       new MutationObserver(visibility).observe(tab,{attributes:true,attributeFilter:["class"]});
     }else document.querySelector("main > nav").after(root);
     controls();
-    if(typeof ResizeObserver==="function")new ResizeObserver(()=>arrange()).observe(root);
+    if(typeof ResizeObserver==="function"){
+      // Never change measured dimensions inside a ResizeObserver delivery.
+      let queued=false;
+      const observer=new ResizeObserver(()=>{
+        if(queued)return;queued=true;
+        requestAnimationFrame(()=>{queued=false;arrange()});
+      });
+      observer.observe(root);
+      const header=document.querySelector(".header,main>header");
+      if(header)observer.observe(header);
+    }
     if(typeof IntersectionObserver==="function")new IntersectionObserver(entries=>{
       onscreen=!!entries[0].isIntersecting;
       if(!onscreen){clearLight();cancelDrag()}
@@ -269,8 +279,9 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       entry.native=!!window.SwarmHive?.beeSrc;
       node.classList.toggle("sc-lead",m.name==="coordinator");
     }
-    const tip=[name.textContent,...scope.labels(m.name),window.SwarmProfile.activity(m,snapshot)].filter(Boolean).join(" · ");
-    node.setAttribute("aria-label",tip+"，查看成员详情");
+    const tip=[name.textContent,m.position&&m.position!==m.role?m.position:null,...scope.labels(m.name),window.SwarmProfile.activity(m,snapshot)].filter(Boolean).join(" · ");
+    if(node.getAttribute("aria-label")!==tip+"，查看成员详情")node.setAttribute("aria-label",tip+"，查看成员详情");
+    node.title=tip;
     return entry;
   }
   function groupButton(pack){
@@ -295,7 +306,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     node.style.setProperty("--sc-accent",color);
     entry.bracket.style.setProperty("--sc-accent",color);
     node.dataset.working=String(active>0);
-    const text=items.map(m=>m.name).join("、");
+    const text=items.map(m=>m.name+(m.position&&m.position!==m.role?"（"+m.position+"）":"")).join("、");
     node.dataset.inside=pack.inside||0;node.dataset.count=items.length;
     node.title=name+" · "+text+(active?" · "+active+" 人在做":" · 当前无人执行")+(pack.inside?" · 组内 "+pack.inside+" 次往来":"")+"，点击查看组内协作";
     node.setAttribute("aria-label",node.title);
@@ -336,17 +347,13 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     g.ink=entries.map(entry=>{
       if(!entry.name)return null;
       const chip=entry.name.parentElement;
-      const name=entry.name;
-      const clipped=name.scrollWidth>name.clientWidth+1;
-      if(clipped)entry.node.title=name.textContent;else entry.node.removeAttribute("title");
       return size(chip,g.w,g.h);
     });
     g.headings=g.packs.map(pack=>pack.name&&!pack.compact?
       size(nodes.get(pack.id).node.querySelector(".sc-label"),g.w,20):null);
   }
-  // Two open contours belong to the department heading and its bees.
-  // They follow the same projection, never consume the links' pointer targets,
-  // and never run through the name or behind it as an opaque plaque.
+  // One translucent department plate behind its members. It never captures
+  // pointer events or moves independently of the member projection.
   function placeDepartments(g){
     g.packs.forEach((pack,i)=>{
       if(!pack.name)return;
@@ -359,9 +366,11 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
       const y=Math.max(1,Math.min(...rows.map(p=>p.y-p.h*p.scale/2))-4);
       const bottom=Math.min(g.height-1,Math.max(...rows.map(p=>p.y+p.h*p.scale/2))+4);
       const curve=Math.min(14,(bottom-y)*.3,r*.42);
-      const side=s=>"M"+(x+s*(r-curve))+" "+y+" Q"+(x+s*r)+" "+y+" "+(x+s*r)+" "+(y+curve)+
-        " V"+(bottom-curve)+" Q"+(x+s*r)+" "+bottom+" "+(x+s*(r-curve))+" "+bottom;
-      setD(path,side(-1)+side(1));
+      const left=x-r,right=x+r,k=curve;
+      setD(path,"M"+(left+k)+" "+y+" H"+(right-k)+" Q"+right+" "+y+" "+right+" "+(y+k)+
+        " V"+(bottom-k)+" Q"+right+" "+bottom+" "+(right-k)+" "+bottom+
+        " H"+(left+k)+" Q"+left+" "+bottom+" "+left+" "+(bottom-k)+
+        " V"+(y+k)+" Q"+left+" "+y+" "+(left+k)+" "+y+" Z");
     });
   }
   function position(){
@@ -396,12 +405,13 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     stage.classList.toggle("sc-mini",g.w<58);
     stage.classList.toggle("sc-narrow",g.w<78);
     const visibleHeight=Math.min(available,g.height);
+    const previousTop=root.style.height&&root.scrollHeight>root.clientHeight+1?root.scrollTop:null;
     root.style.height=visibleHeight+"px";
     stage.style.width=g.width+"px";stage.style.height=g.height+"px";
     stage.style.touchAction=g.height>visibleHeight+2?"pan-y":"none";
     measureLabels(g);
     map.setAttribute("viewBox","0 0 "+g.width+" "+g.height);
-    root.scrollTop=restoreTop??Math.max(0,(g.height-visibleHeight)/2);
+    root.scrollTop=restoreTop??previousTop??Math.max(0,(g.height-visibleHeight)/2);
     restoreTop=null;
     position();
   }
@@ -647,7 +657,7 @@ body.sc-view.sc-basic-graph #sw-comb{flex:1 1 auto;min-height:0}
     const d=snapshot;
     if(!d||!root)return;
     const members=people(d),groups=d.team?.groups||[],posts=d.posts||[],head=posts.at(-1)?.seq||0;
-    const key=JSON.stringify([members.map(m=>[m.instance_id,m.name,m.state,m.current_work,m.last_work]),
+    const key=JSON.stringify([members.map(m=>[m.instance_id,m.name,m.position,m.state,m.current_work,m.last_work]),
       groups,scope.name,d.total,posts.length,head,d.team?.handoffs,d.team?.tasks?.map(j=>[j.id,j.owner,j.seq,j.state,j.sources]),
       !!window.SwarmHive?.beeSrc,d.archived]);
     if(last===key)return;

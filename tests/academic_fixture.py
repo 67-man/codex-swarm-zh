@@ -57,7 +57,7 @@ enabled=false
                     return {"unit":{**spec["unit"],"target":target}},'Check synthetic evidence.'
                 f,brief=step(first,"test search")
                 n,text=step(second,"test statement")
-                row=dict(name='Arin',group='核对',brief=brief,summary='检索记录',next_steps=[dict(summary='原文核对',text=text,**n)],**f)
+                row=dict(name='Arin',group='核对',position="资料员",brief=brief,summary='检索记录',next_steps=[dict(summary='原文核对',text=text,**n)],**f)
                 lead=tool('swarm',action='add',user_requested=True,members=[row])['added'][0]
                 def waitfor(predicate):
                     for _ in range(160):

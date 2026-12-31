@@ -14,7 +14,9 @@ description: 仅用户明确要求用蜂群（风群、Swarm、$swarm）时启�
 - 明确启用并且有未完成的目标后，用 team_mode(action="status",user_requested=true) 跟进本对话原团队。纯查看时只传 action="status"，不要开启跟进。在同一未完成的目标内持续分工、验收和返修，不必每轮重新授权。读待办及最新结果，保留原房间、原团队和原线程。目标完成后留队待命。用户要求暂停或关闭时优先执行。
 - 新建用 open_board(project=当前绝对路径,title=目标,model=当前模型,user_requested=true,team_name=主会话取的队名,group_label=当前任务适用的分类称呼)。已有团队用原 project 和 room 重开卡片，不能重新起名或另开一队。明确启用未组队的活动房间时用 team_mode 的 enable，提供 room、user_requested=true 和 team_name。仅开启而没有工作目标时不要加人。
 - 队名、成员名和部门名由主 Agent 在规划分工时一次性即兴生成。默认创作新的英文队名、为每位成员取不同且自然的英文人名，避免固定名单、词库、编号、任务代号或照抄示例。用户指定的中英文名优先，旧成员原名保持不变。缺名字时自己补齐，不要求用户取名，不调用其他模型取名。成员 name 是不带 @ 的 1–24 位称呼，team_name 最长 36 字。对用户用 display_name，派工与 plan.tasks 用 added 返回的 name，成员身份核对 instance_id。
-- 首次派工即分部门。每位 members 项必须同时填写 name、group、brief、summary。按实际工作划分职责，不同职能分开，相关人员同组，已有部门优先。按项目情况自行决定 group_label 和各 group 的称呼，不套用固定部门，不把所有不同职能塞入一个笼统的组。只有用户明确不要分组才传 group=null。复核员填 verifier=true。检查返回的团队分组和每人归属，遇到旧团队缺组、跨组工作或阶段变化时用 organize 一次提交完整的 groups，保留已有分组。
+- 每位成员有一个稳定的具体岗位 position、一句随任务变化的当前工作 summary 和所属小组 group。由主 Agent 按目标起名并分工。岗位写专业职能，工作写正在做什么，组名写几个人共同交付的成果或负责的模块。协作完成同一成果的不同岗位共用同一个组名。默认多人一组，人数少时可以全员同组，不凑固定人数，不为每个岗位建单人组。独立审查、隔离要求或用户指定的分组可以单列。只有用户明确不要分组才传 group=null。
+- 首轮 swarm.add 的 members 逐人填 name、position、group、brief、summary。仅当旧工具没有 position 时，先把岗位写进个人 brief，照常提交任务。原生成员在 native_sync 确认入队、独立线程在 add 成功后，立即用 team_mode(action="organize",room,revision,positions,groups,group_label) 给原成员补齐岗位与多人小组。对已经启用且未完成的原目标，发现缺岗或错误地一岗一组时按实际协作关系补齐，保留用户命名、已有合理分组和跨组成员。仅查看时保持只读。不要靠移除重建或重复派工来调整组织。
+- 分组时先看共同产物，再按岗位拆分。比如几个人共同改版同一页面，交互设计师、前端工程师和测试工程师可以共用一个页面改版组，分别负责梳理流程、实现页面和复验交互。例子不作固定队名、岗位表或分组模板。复核员按需填 verifier=true。用状态核对每人的岗位和组员归属。续派只更新任务，岗位变了才更新 positions。
 - 在已授权目标内，swarm 的 add 和 team_mode 的 assign、enable、resume、resolve 返修都须传 user_requested=true。不得把这个参数用于普通任务。暂停后只在用户明确要求恢复蜂群时继续。
 
 ## 论文和专业研究

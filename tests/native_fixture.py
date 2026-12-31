@@ -144,7 +144,7 @@ trust_level = 'trusted'
             def sync():return tool('native_sync',room=room)
             def panel():return tool('view_state',room=room,mode='inline')
             panel()
-            members=[dict(name=n,group='组'+str(i%2),brief='Only reply with test evidence.',summary='验证接续',next_steps=[])
+            members=[dict(name=n,group='组'+str(i%2),position=["统计员","录入员","审核员","编辑","研究员","校对员"][i],brief='Only reply with test evidence.',summary='验证接续',next_steps=[])
                      for i,n in enumerate(['Indra','West','云帆','Ash','Lionel','Ember'][:4 if default_limit else 6])]
             staged=tool('swarm',action='add',members=members,user_requested=True)
             assert staged['added']==[] and len(staged['native_actions'])==len(members)
@@ -155,6 +155,9 @@ trust_level = 'trusted'
             live=until(sync,lambda d:d['worker_count']==api.goal)
             assert len({m['thread_id'] for m in live['roster']})==api.goal+1
             assert len(live['groups'])==2
+            assert len({m['position'] for m in live['roster'][1:]})==api.goal
+            if not default_limit:assert [len(g["members"]) for g in live["groups"]]==[3,3]
+            print("PASS native groups and per-person positions",flush=True)
             assert all(m['state']=='working' for m in live['roster'][1:]),[m['state'] for m in live['roster']]
             assert all(m['worker_mode']=='native' and m['native_path'].startswith('/root/') for m in live['roster'][1:])
             assert not api.timeout_seen
@@ -192,7 +195,7 @@ trust_level = 'trusted'
             assert len(api.children)==7
             print("PASS mode change leaves six native agents intact, zero extra calls")
             panel()
-            mixed=tool('swarm',action='add',user_requested=True,members=[dict(name="Rowan",group="复验",brief="Local independent test",next_steps=[])])
+            mixed=tool('swarm',action='add',user_requested=True,members=[dict(name="Rowan",group="复验",position="独立审查员",brief="Local independent test",next_steps=[])])
             assert mixed['status']=='added' and len(mixed['added'])==1
             old=until(panel,lambda d:any('independent evidence' in p['body'] for p in d['posts']))
             assert len(api.children)==7 and api.independent==['rowan']

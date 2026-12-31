@@ -135,7 +135,7 @@ enabled = false
                 # Test-only simulated host, the database and model are disposable.
                 call('view_state',room=room,mode="fullscreen")
                 call('swarm',action='title',plan={'goal':{'title':'交付'},'tasks':{'alice':'界面','ben':'逻辑','charlie':'复核'}})
-                call('swarm',action='add',user_requested=True,members=[dict(name=['Alice','Ben','Charlie'][i],group='验收' if i==2 else '开发',brief='Initial check',next_steps=[],verifier=i==2,sandbox='read-only') for i in range(3)])
+                call('swarm',action='add',user_requested=True,members=[dict(name=['Alice','Ben','Charlie'][i],position=["视觉设计师","前端工程师","测试工程师"][i],group='验收' if i==2 else '开发',brief='Initial check',next_steps=[],verifier=i==2,sandbox='read-only') for i in range(3)])
                 first=settle(call,0)
                 ids=roster(first)
                 assert [m[0] for m in ids]==["Alice","Ben","Charlie","coordinator"],ids
@@ -145,7 +145,8 @@ enabled = false
                 assert all('Only act within' not in p['body'] for p in view['posts'])
                 print("PASS default team, one English identity and visible assignment per worker")
                 assert inspect_team(call)['groups']==[dict(name="开发",members=["alice","ben"]),dict(name="验收",members=["charlie"])]
-                print("PASS first assignment already has departments without organize")
+                assert {m["name"]:m["position"] for m in first["roster"] if m["name"]!="coordinator"}=={"alice":"视觉设计师","ben":"前端工程师","charlie":"测试工程师"}
+                print("PASS distinct positions and shared departments without organize")
                 change(call,'assign',tasks=[dict(group="开发",text="检查各自模块"),dict(member="Charlie",text="复验两份结果",after=[1]),dict(member='alice',text='核对集成版本',after=[2])])
                 done=settle(call,4)
                 assert ids==roster(done)
@@ -206,7 +207,7 @@ enabled = false
                     start=len(api.calls)
                     room=call("open_board",user_requested=True,worker_mode="independent",team_name="Pilot",group_label="职能",project=str(project),title="持续交付",model="gpt-6.3-astra")["room"]
                     call("view_state",room=room,mode="inline")
-                    worker={"name":"Olin","group":"审查","brief":"核对文件清单与报表", "summary":"核对清单","sandbox":"read-only"}
+                    worker={"name":"Olin","position":"审查员","group":"审查","brief":"核对文件清单与报表", "summary":"核对清单","sandbox":"read-only"}
                     if explicit:worker["next_steps"]=[dict(summary="审核报表",text="复核报表依据"),dict(summary="确认遗漏",text="检查汇总遗漏")]
                     added=call('swarm',action='add',user_requested=True,members=[worker])
                     expected=3 if explicit else 2
@@ -228,7 +229,7 @@ enabled = false
                 room=board["room"]
                 assert board["team"]["project_work"]["brief"]["criteria"]==header["criteria"]
                 call('view_state',room=room,mode='inline')
-                row=dict(name='Paloma',group='分析',brief='Check the sample numbers.',unit=dict(area="data",target="sample"),
+                row=dict(name='Paloma',group='分析',position="数据分析师",brief='Check the sample numbers.',unit=dict(area="data",target="sample"),
                     next_steps=[dict(text="Check the presentation page.",summary="校对投影",unit=dict(area="slides",target="deck"))])
                 added=call('swarm',action='add',user_requested=True,members=[row])
                 finished=settle(call,2)
@@ -244,7 +245,7 @@ enabled = false
                 start=len(api.calls)
                 room=call("open_board",user_requested=True,worker_mode="independent",team_name="Pilot",group_label="职能",project=str(project),title="原团队增加两名成员",model="gpt-6.3-astra")["room"]
                 call("view_state",room=room,mode="inline")
-                batch=[dict(name=n,group="核对",brief="核对各自的一页",next_steps=[],sandbox="read-only") for n in ["Sage","Hugo","Emery","Seth","Niles"]]
+                batch=[dict(name=n,group="核对",position="数字审计员",brief="核对各自的一页",next_steps=[],sandbox="read-only") for n in ["Sage","Hugo","Emery","Seth","Niles"]]
                 first=call("swarm",action="add",user_requested=True,members=batch[:3])
                 assert first["worker_count"]==3 and "warning" not in first
                 original=settle(call,0)
