@@ -32,7 +32,7 @@ import type {
   WorkspaceMode
 } from "../shared/contracts.js";
 import { SwarmError } from "../shared/errors.js";
-import { newTeam, type TeamIdentity, type TeamState } from "../shared/team.js";
+import { newTeam, type TeamIdentity, type TeamState, type WorkerMode } from "../shared/team.js";
 import { addresses, memberLabel, matchesMember, validateHandle } from "../shared/worker-name.js";
 import type { MemberProfile } from "../shared/contracts.js";
 import { normalizeRepoRelativePath } from "../shared/paths.js";
@@ -315,6 +315,9 @@ export class SwarmStore {
       this.db.exec(SCHEMA_SQL);
       this.tx(() => {
         this.db.exec(`
+          CREATE TABLE IF NOT EXISTS swarm_worker_preferences (
+            thread_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('native','independent'))
+          );
           CREATE TABLE IF NOT EXISTS message_mentions (
             swarm_id TEXT NOT NULL,
             seq INTEGER NOT NULL,
@@ -377,7 +380,31 @@ export class SwarmStore {
     this.db.close();
   }
 
+  // A verified native join or receipt groups existing synchronous store
+  // operations in a single atomic write. No RPC runs inside this boundary.
+  private nestedNative=false;
+  public nativeUpdate<T>(room:string,bridge:string,fn:()=>T):T {
+    return this.tx(()=>{
+      if(this.nestedNative||!this.ownsTeam(room,bridge)||this.requireSwarm(room).status!=="ACTIVE")
+        throw Error("TEAM_SCOPE: 当前连接不能更新这支团队。");
+      this.nestedNative=true;
+      try{return fn();} finally{this.nestedNative=false;}
+    });
+  }
+  public workerPreference(thread:string):WorkerMode {
+    return this.db.prepare("SELECT mode FROM swarm_worker_preferences WHERE thread_id=?").get(thread)?.mode==="independent"?"independent":"native";
+  }
+  public setWorkerPreference(thread:string,mode:WorkerMode){
+    this.tx(()=>{
+      if(!thread||this.teamForThread(thread))throw Error("TEAM_CHANGED: 已有团队，请在活动看板切换。");
+      this.db.prepare("INSERT INTO swarm_worker_preferences(thread_id,mode) VALUES(?,?) ON CONFLICT(thread_id) DO UPDATE SET mode=excluded.mode").run(thread,mode);
+    });
+  }
+  public isNative(room:string,instance:string){
+    return !!this.teamState(room)?.nativeWorkers?.[instance];
+  }
   private tx<T>(fn: () => T): T {
+    if(this.nestedNative)return fn();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn();
@@ -525,7 +552,7 @@ export class SwarmStore {
       // thread ID only. Never replay an interrupted write after a service restart.
       const now = Date.now();
       for (const m of this.listMembers(id,{includeKilled:false})) {
-        if (m.role === "coordinator") continue;
+        if (m.role === "coordinator" || team.nativeWorkers?.[m.instanceId]) continue;
         const interrupted = !!m.activeTurnId || m.runState === "working";
         // Keep the read cursor intact. A pre-restart mention must never
         // silently hitch a ride with the next assignment.
@@ -537,7 +564,7 @@ export class SwarmStore {
             m.lastErrorMessage ?? (interrupted ? "重连前有未确认的工作。先检查进度，再由主会话接续。" : null),
             now,id,m.instanceId);
       }
-      for (const j of team.jobs) if (j.state === "running") j.state = "review";
+      for (const j of team.jobs) if (j.state === "running" && !team.nativeWorkers?.[j.owner]) j.state = "review";
       if (team.jobs.some(j => j.state === "review" || j.state === "queued")) team.paused = true;
       team.revision++;
       this.db.prepare("UPDATE members SET run_state='working',active_turn_id=NULL,updated_at_ms=? WHERE swarm_id=? AND role='coordinator'").run(now,id);
@@ -1304,7 +1331,7 @@ export class SwarmStore {
 
   public appendMessage(params: MessageInput): BoardMessageRecord {
     const record = this.tx(() => this.insertMessageRow(params));
-    if (record.seq % 15 === 0) {
+    if (!this.nestedNative && record.seq % 15 === 0) {
       this.checkpoint("PASSIVE");
     }
     return record;

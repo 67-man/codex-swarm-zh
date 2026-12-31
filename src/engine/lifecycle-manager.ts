@@ -1,3 +1,4 @@
+import { NativeAgents } from "./native-agents.js";
 // Codex Swarm ZH · modified by 67-man. See NOTICE and LICENSE.
 import {effortValue,panelModels} from "../shared/effort.js";
 import { AUTH_NOTICE, authBlocked, authException, authError } from "../shared/worker-auth.js";
@@ -100,6 +101,7 @@ export class LifecycleManager implements ILifecycleManager {
   private readonly turnDriver: TurnDriver;
   private readonly roster: RosterManager;
   public readonly teams: TeamCoordinator;
+  public readonly nativeAgents: NativeAgents;
   private readonly idleScanTimer: NodeJS.Timeout;
   private readonly unsubNotifications: () => void;
   private readonly unsubExit: () => void;
@@ -172,6 +174,7 @@ export class LifecycleManager implements ILifecycleManager {
     const swarm=this.store.getSwarm(swarmId);
     const m=this.store.resolveMemberRef(swarmId,name);
     if(!swarm||swarm.status!=="ACTIVE"||!m||m.role!=="worker"||m.phase!=="RUNNING"||!m.threadId)throw Error("No live worker by that name.");
+    if(this.store.isNative(swarmId,m.instanceId))throw Error("NATIVE_ONLY: 请在主对话使用原生 send_message 或 followup_task，不会创建独立线程。");
     if(authBlocked(m))throw authError();
     if(this.store.teamState(swarmId)?.paused)throw Error("团队已暂停。继续团队后再发送工作指令。");
     const input:[{type:"text",text:string,text_elements:[]}]=[{type:"text",text:"[Direct user instruction. Do not repeat private text on the board.] "+text,text_elements:[]}];
@@ -210,6 +213,10 @@ export class LifecycleManager implements ILifecycleManager {
     if (this.store.getSwarm(room)?.status !== "ACTIVE") return "历史房间只读。";
     const team=this.store.teamState(room);
     if(team?.paused)return "团队已暂停，保留原成员。用户要求继续时检查 team_mode 状态再接续。";
+    if(team?.nativePending?.length)return "存在未核对的原生子智能体。先核对 list_agents，再用 native_sync 读取实际入队结果。不可重复创建或降级。";
+    if(team?.nativeWorkers&&this.nativeAgents.actions(room).length)return "原生成员待接续。用 native_sync 取出 native_actions，主会话向原路径调用 followup_task，再同步。";
+    if(team?.nativeWorkers&&this.store.listMembers(room,{includeKilled:false}).some(m=>team.nativeWorkers?.[m.instanceId]?.waitingForReport))
+      return "原生工作存在受阻、已中断或缺少有效回执的情况。检查原生线程与看板，未核实前不要宣称完成或重复启动。";
     if(team?.jobs.some(j=>j.state==="review"))return "有待核对项。用 team_mode 的 status 读取任务与回帖，先确认实际进度，再安排复验或返修。";
     const workers = this.store.listMembers(room, {includeKilled: false}).filter(m => m.role === "worker");
     const busy = workers.filter(m => m.runState === "working" || m.activeTurnId || this.wakeups.hasPendingWork(room, m.instanceId));
@@ -263,6 +270,7 @@ export class LifecycleManager implements ILifecycleManager {
       }
     );
     this.teams = new TeamCoordinator(this.store,this.wakeups,deps.onSwarmActivated);
+    this.nativeAgents=new NativeAgents(this.store,deps.appServer,this.teams,this.wakeups);
     this.turnDriver = new TurnDriver({
       onPark: (m,ok,pending)=>this.teams.onPark(m,ok,pending),
       store: this.store,

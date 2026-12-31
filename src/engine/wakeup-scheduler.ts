@@ -267,6 +267,7 @@ export class WakeupScheduler {
   }): Promise<{ turn: { id: string } } | { alreadyBusy: true }> {
     const { swarm, input, resumeIfStopped = true } = params;
     let member=params.member;
+    if(this.store.isNative(swarm.swarmId,member.instanceId))throw Error("NATIVE_ONLY: 原生成员只能由主会话派发。");
     const backoffMs = this.options.activeWriterBackoffMs ?? 250;
     const sleep = (ms: number): Promise<void> =>
       ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve();
@@ -682,7 +683,8 @@ export class WakeupScheduler {
 
   public schedule(swarmId: string, instanceId: string, overrideDelayMs?: number): void {
     if (this.shuttingDown || this.store.getSwarm(swarmId)?.status !== "ACTIVE") return;
-    if (this.store.teamState(swarmId)?.paused) return;
+    const state=this.store.teamState(swarmId);
+    if (state?.paused || state?.nativeWorkers?.[instanceId]) return;
     if (authBlocked(this.store.getMemberByInstanceId(swarmId,instanceId))) return;
     const key = swarmId+":"+instanceId;
     if (this.inFlightWakeups.has(key)) {

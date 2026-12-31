@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   result=request(6,'mcpServer/tool/call',threadId=thread,server="swarm",tool="open_board",arguments={"project":tmp,"title":"自检","model":"test","team_name":"Probe","user_requested":True})
   assert result["structuredContent"]["title"]=="自检" and result['structuredContent']['team']['enabled']
   assert '打开侧边栏' in text and 'SwarmIdentity' in text
-  assert {"team_mode","team_board"}.issubset(status[0]["tools"])
+  assert {"team_mode","team_board","set_worker_mode","native_sync"}.issubset(status[0]["tools"])
+  assert "原生子智能体" in text and "独立线程" in text and "set_worker_mode" in text
   placer=status[0]["tools"]["team_board"]["_meta"]
   assert {"type":"thread"} in placer["openai/ui"]["entrypoints"]
   resource=request(7,'mcpServer/resource/read',server='swarm',uri=placer["ui"]["resourceUri"])["contents"][0]
@@ -70,7 +71,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   enabled=tool(8,thread,'team_mode',{'action':'status'})
   assert enabled['enabled'] and enabled['roster'][0]['thread_id']==thread
   assert tool(15,thread,'team_context',{'session_id':thread})=={}
-  assert enabled['team_name']=="Probe"
+  assert enabled['team_name']=="Probe" and enabled['worker_mode']=="native"
   assert tool(9,thread,"team_board",{})['room']==current
   second=request(10,'thread/start',cwd=tmp,ephemeral=True,sandbox="read-only")['thread']['id']
   assert not tool(11,second,"team_mode",{'action':'status'})['enabled']

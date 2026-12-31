@@ -15,7 +15,7 @@
     const pane=get("swarm-title");
     if(!active||!pane||pane.getBoundingClientRect().width<1||!pane.textContent)return;
     const data={renderer:"Antigravity swarm_board 2.43.1",locale:document.documentElement.lang,labels:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.firstChild.textContent),bees:state.members.length,rosterSize:state.members.length,sidebarButton:get("codex-expand")?.textContent.trim(),tab:active.dataset.tab,mode,
-      teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"orbit",graphBuild:"0.2.0-beta.11",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-links"),groupCount:state.team?.groups?.length||0,graphGroups:document.querySelectorAll("#sw-comb .sc-group").length,filtered:!!window.SwarmScope.name,
+      workerMode:state.team?.worker_mode,nativeWorkers:state.members.filter(m=>m.worker_mode==="native").length,teamMode:!!state.team?.enabled,workerWarning:!!document.querySelector("#sw-team .tm-warning"),profileEditor:!!state.editable,graphRenderer:"orbit",graphBuild:"0.2.0-beta.12",graphStyle:document.getElementById("sw-comb")?.dataset.design,graphVersion:state.runtime||null,networkReady:!!document.querySelector("#sw-comb .sc-links"),groupCount:state.team?.groups?.length||0,graphGroups:document.querySelectorAll("#sw-comb .sc-group").length,filtered:!!window.SwarmScope.name,
       graphMotion:get("sw-comb")?.dataset.motion,flowLinks:document.querySelectorAll("#sw-comb .sc-current").length,graphBees:document.querySelectorAll("#sw-comb .sp-bee").length,graphControls:document.querySelectorAll("#sw-comb input,#sw-comb .sc-transport").length,combCells:document.querySelectorAll("#sw-comb .sc-cell").length,combLinks:document.querySelectorAll("#sw-comb .sc-edge").length,combActive:document.body.classList.contains("sc-view"),teamCards:document.querySelectorAll("#sw-team .tm-person").length,
       tabs:[...document.querySelectorAll(".tabs .tab:not(.hidden)")].map(t=>t.dataset.tab),
       teamBees:document.querySelectorAll("#sw-team .tm-person img.tm-bee").length,effortRow:!!document.querySelector(".tm-effort")?.offsetHeight,effortCount:document.querySelectorAll(".tm-effort").length,width:window.innerWidth,overflow:document.documentElement.scrollWidth>window.innerWidth+1};
@@ -69,7 +69,13 @@
       const ack=await rpc("ui/message",{role:"user",content:[{type:"text",text}]});
       if(ack?.isError)throw Error("未发送");
     };
-    if(d.empty){state.title=d.title;state.archived=true;window.SwarmTeam.render(d,send);return}
+    const changeMode=async args=>{
+      const out=value(await rpc("tools/call",{name:"set_worker_mode",arguments:args}));
+      if(out?.board?.room===state.room&&out.board&&out.board.after===state.last)update(out.board);
+      lastSeen=0;
+      return out;
+    };
+    if(d.empty){state.title=d.title;state.archived=true;window.SwarmTeam.render(d,send,changeMode);return}
     if(!d.room||!Array.isArray(d.members)||!Array.isArray(d.posts))throw Error("缺少蜂群数据");
     if(state.room && d.room!==state.room) throw Error("当前面板属于另一个蜂群");
     // The sidecar can poll before the MCP handshake. Its per-frame key must
@@ -88,7 +94,7 @@
     for(const post of d.posts)if(post.seq>state.last){state.posts.push(post);state.last=post.seq}
     state.runtime=d.runtime_version;state.team=d.team;state.editable=!!d.profile_editor;
     const snapshotKey=JSON.stringify([d.room,d.title,d.members,d.archived,d.team,d.profile_editor,
-      d.worker_count,d.warning,state.last,!!window.SwarmHive?.beeSrc]);
+      d.worker_count,d.warning,d.native_sync_issue,state.last,!!window.SwarmHive?.beeSrc]);
     if(snapshotKey===viewKey)return;
     viewKey=snapshotKey;
     window.SwarmProfile.bind({...d,posts:state.posts},{
@@ -97,9 +103,9 @@
         if(board?.room===state.room&&board.after===state.last)update(board);
         lastSeen=0;await sync();reportView();
       },
-      notice,message:m=>toggleConversation(m.agent_id||m.name)
+      notice,send,message:m=>toggleConversation(m.agent_id||m.name)
     });
-    window.SwarmTeam.render(d,send);
+    window.SwarmTeam.render(d,send,changeMode);
     state.members=d.members;state.title=d.title;state.project=d.project;state.archived=!!d.archived;
     if(get("codex-person")?.open&&recipient&&!state.members.some(m=>m.instance_id===recipient&&m.status!=="retired")){
       get("codex-body").readOnly=true;get("codex-send").disabled=true;
@@ -186,7 +192,8 @@
     get("codex-name").textContent="@"+label;
     get("codex-model").textContent=window.SwarmEffort.model(member);
     get("codex-body").value="";get("codex-body").readOnly=false;get("codex-send").disabled=false;
-    get("codex-error").textContent="";
+    get("codex-error").textContent=member.worker_mode==="native"?"原生指令将交给主会话转达，正文在主会话可见。":"";
+    get("codex-send").textContent=member.worker_mode==="native"?"交给主会话":"发送";
     const history=get("codex-history");history.replaceChildren();
     if(state.editable&&member.status!=="retired"){
       const details=document.createElement("button");details.type="button";details.className="ghost-btn sm";
@@ -222,6 +229,13 @@
       }
       const send=get("codex-send");send.disabled=true;
       try{
+        const target=state.members.find(m=>m.instance_id===recipient);
+        if(target?.worker_mode==="native"){
+          const prompt=window.SwarmTeam.relay(state.room,target,text);
+          const ack=await rpc("ui/message",{role:"user",content:[{type:"text",text:prompt}]});
+          if(ack?.isError)throw Error("主会话未接受该指令");
+          get("codex-person").close();notice("已交给主会话，等待原生子智能体接收");return;
+        }
         if(label==="coordinator"){
           const ack=await rpc("ui/message",{role:"user",content:[{type:"text",text}]});
           if(ack?.isError)throw Error("主会话未接受该消息");

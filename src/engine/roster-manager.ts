@@ -207,7 +207,9 @@ export class RosterManager {
     const raw=this.deps.store.listMembers(freshSwarm.swarmId, { includeKilled: true });
     const roster=freshSwarm.status==="ACTIVE"?raw.filter(onRoster):raw;
     const saved=this.deps.store.teamState(freshSwarm.swarmId)?.names;
-    const members=roster.map((m) => this.toMemberStatusView(m, includeWakeDetails, web,saved?.[m.instanceId]));
+    const native=this.deps.store.teamState(freshSwarm.swarmId)?.nativeWorkers;
+    const members=roster.map(m=>({...this.toMemberStatusView(m,includeWakeDetails,web,saved?.[m.instanceId]),
+      worker_mode:m.role==="worker"?(native?.[m.instanceId]?"native":"independent"):undefined}));
     return {
       ...workerCount(raw),
       swarm_id: freshSwarm.swarmId,
@@ -691,6 +693,8 @@ export class RosterManager {
       effort?: EffortLevel;
     }
 
+    if(caller.role==="coordinator"&&caller.swarmId&&this.deps.store.teamState(caller.swarmId)?.workerMode==="native")
+      throw Error("NATIVE_ONLY: 请从蜂群原生入口获取 spawn_agent 请求，禁止创建独立线程。");
     if (!input.members?.length || input.name!==undefined) {
       throw new SwarmError("INVALID_NAME","请主 Agent 在 members 中逐人提供 name、group 和 brief。");
     }
@@ -1171,6 +1175,7 @@ export class RosterManager {
         );
       }
 
+      if(this.deps.store.isNative(swarm.swarmId,target.instanceId))throw Error("NATIVE_MODEL: 由 Codex 管理原生子智能体的模型。");
       if (target.instanceId !== resolved.actorInstanceId && target.runState === "working") {
         throw new SwarmError(
           "MEMBER_NOT_IDLE",
@@ -1490,6 +1495,8 @@ export class RosterManager {
       await new Promise<void>(resolve=>setImmediate(resolve));
       const m=teams.removalTarget(room,input);
       if(m.instanceId!==id||target.threadId!==m.threadId)throw Error("TEAM_CHANGED");
+      const native=this.deps.store.isNative(room,id);
+      if(native&&(m.activeTurnId||m.runState==="working"))throw Error("NATIVE_BUSY: 请主会话先用 interrupt_agent 停止当前原生成员并同步，再移出。");
       if(m.runState==="working"&&!m.activeTurnId)throw Error("TEAM_BUSY: 正在启动，暂未移出成员。");
       const finish=teams.holdRemoval(m);
       let committed=false;
@@ -1506,7 +1513,7 @@ export class RosterManager {
         this.deps.turnDriver.cancelRetryTimer(room,id);
         this.deps.wakeups.clearTurnStartDeliveredSeq(room,id);
         this.deps.workerTransport.clearMemberMcpAllowlist(room,id);
-        if(m.threadId){
+        if(m.threadId&&!native){
           this.deps.workspaceOps.takeTurnFiles(m.threadId);
           if(m.runState!=="stopped")void this.deps.appServer.request("thread/unsubscribe",{threadId:m.threadId}).catch(()=>undefined);
         }
@@ -1524,7 +1531,7 @@ export class RosterManager {
         throw Error("TEAM_BUSY: 等待成员的最后状态回传。");
       const result=teams.change(swarmId,input);
       for(const m of workers){
-        if(m.threadId && m.runState!=="stopped") await this.deps.appServer.request("thread/unsubscribe",{threadId:m.threadId}).catch(()=>undefined);
+        if(!result.nativeWorkers?.[m.instanceId]&&m.threadId && m.runState!=="stopped") await this.deps.appServer.request("thread/unsubscribe",{threadId:m.threadId}).catch(()=>undefined);
       }
       return result;
     });

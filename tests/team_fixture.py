@@ -117,7 +117,7 @@ enabled = false
                                str([m["last_error_code"] for m in d["roster"]]))
         try:
             with session() as call:
-                board=call("open_board",user_requested=True,team_name="Pilot",group_label="职能",project=str(project),title="持续团队测试",model="gpt-6.3-astra",coordinator_effort="persistent")
+                board=call("open_board",user_requested=True,worker_mode="independent",team_name="Pilot",group_label="职能",project=str(project),title="持续团队测试",model="gpt-6.3-astra",coordinator_effort="persistent")
                 room=board['room']
                 assert board['team']['enabled'] and board['profile_editor'] and board['team']['team_name'].isascii()
                 original_name=board['team']['team_name']
@@ -193,7 +193,7 @@ enabled = false
             for explicit in (False,True):
                 with session(str(uuid.uuid4())) as call:
                     start=len(api.calls)
-                    room=call("open_board",user_requested=True,team_name="Pilot",group_label="职能",project=str(project),title="持续交付",model="gpt-6.3-astra")["room"]
+                    room=call("open_board",user_requested=True,worker_mode="independent",team_name="Pilot",group_label="职能",project=str(project),title="持续交付",model="gpt-6.3-astra")["room"]
                     call("view_state",room=room,mode="inline")
                     worker={"name":"Olin","group":"审查","brief":"核对文件清单与报表", "summary":"核对清单","sandbox":"read-only"}
                     if explicit:worker["next_steps"]=[dict(summary="审核报表",text="复核报表依据"),dict(summary="确认遗漏",text="检查汇总遗漏")]
@@ -210,7 +210,7 @@ enabled = false
             # An isolated app-server uses only the local fixture provider.
             with session(str(uuid.uuid4())) as call:
                 start=len(api.calls)
-                room=call("open_board",user_requested=True,team_name="Pilot",group_label="职能",project=str(project),title="原团队增加两名成员",model="gpt-6.3-astra")["room"]
+                room=call("open_board",user_requested=True,worker_mode="independent",team_name="Pilot",group_label="职能",project=str(project),title="原团队增加两名成员",model="gpt-6.3-astra")["room"]
                 call("view_state",room=room,mode="inline")
                 batch=[dict(name=n,group="核对",brief="核对各自的一页",next_steps=[],sandbox="read-only") for n in ["Sage","Hugo","Emery","Seth","Niles"]]
                 first=call("swarm",action="add",user_requested=True,members=batch[:3])

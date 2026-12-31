@@ -117,6 +117,7 @@
     }
     if(state==="blocked")return summary?(cell?summary:"受阻 · "+summary):"遇到阻碍";
     if(state==="review"&&d.team?.tasks?.some(j=>j.owner===m.name&&j.removed_dependencies?.length))return "待核对 · 前序成员已移出";
+    if(state==="review"&&m.needs_report)return "原生回执待核对";
     if(state==="review")return summary?(cell?summary:"待核 · "+summary):"等待复核";
     if(state==="queued"){
       const item=d.team?.tasks?.find(j=>j.id===m.job_id)??d.team?.tasks?.find(j=>j.owner===m.name&&j.state==="queued");
@@ -210,6 +211,9 @@
     area.append(head,settings,info);ui.main.append(area);
     head.append(el("strong","","模型与思考强度"));
     if(m.name==="coordinator"){set(info,"主会话请在 Codex 输入框调整。");return}
+    if(m.worker_mode==="native"){
+      set(info,"原生子智能体的模型和思考强度由 Codex 管理。指令通过主会话转达。");return;
+    }
     if(m.state==="blocked"){set(info,"先处理工作端异常。修改资料不会重试任务。");return}
     let selections=null;
     const load=button("调整",async()=>{
@@ -252,7 +256,10 @@
       const save=foot.querySelector(".sp-save");
       if(save?.disabled)return;
       const pane=el("div","sp-confirm"),actions=el("div","sp-line");
-      const message=el("p","",("将移出 "+m.name+"，停止这名成员的任务。其他成员、房间记录和已有文件都会保留。"));
+      const runningNative=m.worker_mode==="native"&&m.state==="working";
+      const message=el("p","",runningNative?"将请求主会话先中断 "+m.name+" 的原生任务，确认停止后再移出。":
+        m.worker_mode==="native"?"从看板移出 "+m.name+"，保留原生子智能体的历史。":
+        "将移出 "+m.name+"，停止这名成员的任务。其他成员、房间记录和已有文件都会保留。");
       const feedback=el("p","sp-hint");feedback.setAttribute("role","alert");
       const back=button("取消",()=>{
         pane.remove();main.hidden=foot.hidden=remove.hidden=false;
@@ -262,6 +269,12 @@
         if(submit.disabled)return;
         submit.disabled=back.disabled=true;feedback.textContent="正在移出 "+m.name+"…";
         try{
+          if(runningNative){
+            if(!api.send||!m.native_path)throw Error("请在主会话要求中断并移出该原生子智能体。");
+            await api.send("$swarm 请核对本房间 "+d.room+" 的 "+m.instance_id+" 仍绑定到 "+m.native_path+
+              "，仅中断并移出这一位原生子智能体。先用 interrupt_agent，再 native_sync 确认停止后用 team_mode remove，保留其余成员。");
+            if(box.open)box.close();api.notice("移出请求已交给主会话，等待停止确认。");return;
+          }
           const result=await api.call("remove_member",{room:d.room,revision:d.team.revision,instance_id:m.instance_id});
           if(result?.removed!==m.instance_id)throw Error("未确认移出结果，请查看最新名单。");
           if(box.open)box.close();
@@ -286,6 +299,10 @@
     if(!m)return;
     const lead=m.name==="coordinator",editable=d.profile_editor&&!d.archived&&(!d.team||d.team.enabled);
     const ui=sheet((lead?"协调者":m.name)+" · "+activity(m,d),m);if(!ui)return;
+    if(!lead&&m.worker_mode){
+      const detail=m.worker_mode==="native"?"原生子智能体"+(m.native_nickname?" · Codex 昵称 "+m.native_nickname:""):"独立线程";
+      ui.main.append(el("p","sp-hint",detail));
+    }
     if(editable&&!lead&&d.team?.enabled&&m.instance_id)removal(ui,d,m);
     const patch={room:d.room,instance_id:m.instance_id,profile_version:m.profile_version||0,
       original_model:m.model,original_effort:m.effort??null,...(d.team?{revision:d.team.revision}:{})};
@@ -331,7 +348,7 @@
     for(const task of d.team?.tasks||[])if(task.owner===m.name&&task.state==="queued"&&task.text!==m.task)lines.push("待办 · "+task.text);
     if(m.last_error_code)lines.push("受阻 · "+m.last_error_code);
     extra.append(el("p","",lines.join("\n")||"尚未分配任务"));ui.main.append(extra);
-    if(!d.archived&&api.message)ui.foot.append(button(lead?"发给主会话":"私信",()=>{
+    if(!d.archived&&api.message)ui.foot.append(button(lead?"发给主会话":m.worker_mode==="native"?"主会话转达":"私信",()=>{
       const live=current?.room===d.room&&!current.archived&&people(current).find(x=>m.instance_id?
         x.instance_id===m.instance_id:(m.agent_id?x.agent_id===m.agent_id:x.name===m.name));
       if(!live){ui.notice("这位成员已离队，请重新选择收件人。",true);return}

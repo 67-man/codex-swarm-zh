@@ -157,7 +157,7 @@ test("no access to recovery from history, disconnected board or without positive
 
 test("the coordinator supplies every name and department, including Chinese handles and read-only reviewers",async t=>{
  const {runner,store}=suite(t,0);
- runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"独立团队",groupLabel:"制作环节"});
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"独立团队",workerMode:"independent",groupLabel:"制作环节"});
  let number=0;
  runner.roster.deps.workspaces.prepareWorkspace=async()=>({workspacePath:project,gitBranch:null});
  runner.workerTransport.spawnOrFork=async()=>({threadId:"bound-"+(++number)});
@@ -448,7 +448,7 @@ async function resident(t,n=2) {
  const fixture=suite(t,n);
  const {runner,finish,store,get}=fixture;
  for(let i=1;i<=n;i++) await finish(i,"completed");
- runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"Fixture Studio"});
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"Fixture Studio",workerMode:"independent"});
  const team=()=>runner.teams.describeRoom(sid);
  const act=(action,fields={})=>runner.changeTeam(sid,{action,room:sid,revision:team().revision,...fields});
  const postResult=async(i,options={})=>{
@@ -478,7 +478,7 @@ async function boardTeam(t,n=3){
 }
 async function workerBatchFixture(t){
  const {runner,store,calls}=suite(t,0);
- runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"Fixture Studio"});
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"Fixture Studio",workerMode:"independent"});
  const panel=new NativePanel(store,runner,caller.bridgeSessionId,caller.codexThreadId);
  panel.bindHost(caller.codexThreadId);
  let n=0;
@@ -949,4 +949,127 @@ test("the standard heartbeat can verify a visible moving graph without adding me
  await read();
  assert.equal((await rpc("panel_status")).graph_motion,undefined);
  assert.equal(history().length,before);
+});
+
+async function nativeBoard(t){
+ const base=suite(t,0);
+ const {runner,store,mock,calls}=base;
+ runner.teams.claim(sid,caller.codexThreadId,caller.bridgeSessionId,{name:"Pilot"});
+ const panel=new NativePanel(store,runner,caller.bridgeSessionId,caller.codexThreadId);
+ panel.bindHost(caller.codexThreadId);
+ const rpc=async(name,p={})=>(await panel.special(name,p))?.structuredContent;
+ const view=()=>rpc("view_state",{room:sid,mode:"inline"});
+ const fixtures={list:[],reads:[],turns:[],next:null};
+ mock.request=async(method,params)=>{
+   calls.push({method,...params});
+   if(method==="thread/list"){
+     assert.equal(params.parentThreadId,caller.codexThreadId);
+     assert.deepEqual(params.sourceKinds,["subAgentThreadSpawn"]);
+     return {data:fixtures.list,nextCursor:null};
+   }
+   if(method==="thread/read"){
+     fixtures.reads.push(params.threadId);
+     const entry=fixtures.list.find(m=>m.id===params.threadId);
+     return {thread:{...(fixtures.next??entry),turns:fixtures.turns}};
+   }
+   throw Error("Native transport unexpectedly invoked "+method);
+ };
+ await view();
+ const add=async(name="Flint")=>rpc("swarm",{action:"add",user_requested:true,members:[
+   {name,group:"Production",brief:"Read only. Test only.",next_steps:[]}]});
+ const sync=()=>rpc("native_sync",{room:sid});
+ const record=(key,threadId="actual-child",parent=caller.codexThreadId)=>({
+   id:threadId,cwd:project,parentThreadId:parent,reasoningEffort:"high",model:"test-only",agentNickname:"HostNickname",
+   source:{subAgent:{thread_spawn:{agent_path:"/root/"+key,parent_thread_id:parent,depth:1}}}
+ });
+ const final=(id,message,status="completed")=>({id,status,completedAt:9,items:[{type:"agentMessage",text:message}]});
+ return {...base,fixtures,add,sync,record,rpc,final,view,panel};
+}
+
+test("mode selection never spawns or migrates and stale or archived cards cannot switch modes",async t=>{
+ const {rpc,store,calls}=await nativeBoard(t);
+ const start=store.teamState(sid);
+ assert.equal(start.workerMode,"native");
+ const switched=await rpc("set_worker_mode",{room:sid,revision:start.revision,worker_mode:"independent"});
+ assert.equal(switched.worker_mode,"independent");assert.equal(switched.board.members.length,1);
+ await assert.rejects(rpc("set_worker_mode",{room:sid,revision:start.revision,worker_mode:"native"}),/TEAM_CHANGED/);
+ await assert.rejects(rpc("set_worker_mode",{worker_mode:"native"}),/TEAM_SCOPE/);
+ assert.equal(store.getSwarm(sid).headSeq,0);
+ assert.equal(calls.length,0);
+ await assert.rejects(rpc("set_worker_mode",{room:"00000000-0000-0000-0000-000000000000",revision:1,worker_mode:"native"}),/历史/);
+});
+
+test("a native plan binds only a real direct child of the selected host, never an independent fork or a sibling",async t=>{
+ const {fixtures,record,add,sync,store,rpc,history,view}=await nativeBoard(t);
+ const queued=await add("澄安");
+ assert.equal(queued.status,"awaiting_native_spawn");
+ assert.deepEqual(queued.added,[]);assert.equal(queued.worker_count,0);
+ const a=queued.native_actions[0];
+ assert.equal(a.tool,"spawn_agent");assert.equal(a.arguments.fork_turns,"none");
+ assert(!a.arguments.message.includes("post_message"));
+ assert(a.arguments.message.includes("No delegation"));
+ const key=a.arguments.task_name;
+ const live=record(key);
+ fixtures.list=[record(key,"another","different-parent"),record("invalid"),{...live,cwd:path.dirname(project)},
+   {...live,source:"appServer"},{...live,source:{subAgent:{thread_spawn:{...live.source.subAgent.thread_spawn,depth:2}}}}];
+ const unconfirmed=await sync();
+ assert.equal(unconfirmed.worker_count,0);assert.deepEqual(fixtures.reads,[]);
+ await assert.rejects(add(),/NATIVE_PENDING/);
+ await assert.rejects(rpc("set_worker_mode",{room:sid,revision:unconfirmed.revision,worker_mode:"independent"}),/NATIVE_PENDING/);
+ fixtures.list=[live];
+ fixtures.turns=[{id:"turn-1",status:"interrupted",completedAt:null,items:[]}];
+ const current=await sync();assert.equal(current.worker_count,1);assert.equal(current.roster[1].state,"working");
+ assert.equal(current.roster[1].display_name,"澄安");assert.equal(current.roster[1].native_path,"/root/"+key);
+ assert.equal(history().length,1);
+ assert.equal((await view()).members[1].reported_effort,"high");
+ fixtures.turns=[{id:"turn-1",status:"inProgress",items:[]}];
+ await sync();
+ fixtures.turns=[{...({id:"turn-1",status:"completed",completedAt:45}),items:[
+    {type:"agentMessage",phase:"commentary",text:"Never expose"},
+    {type:"agentMessage",text:"[swarm:"+key+"] done correct result"}]}];
+ await Promise.all([sync(),sync(),sync()]);
+ assert.equal(history().length,2);assert.match(history()[1].bodyText,/correct result/);
+ assert(!JSON.stringify(history()).includes("Never expose"));
+ assert.equal(store.getActiveMemberByName(sid,"澄安").threadId,live.id);
+ assert.equal((await sync()).roster[1].state,"standby");
+ fixtures.turns=[{id:"private",status:"completed",completedAt:51,items:[
+   {type:"agentMessage",text:"[swarm:"+key+"] done old marker must not leak"}]}];
+ assert.equal((await sync()).roster[1].state,"standby");
+ assert.equal(history().length,2);
+});
+test("unverified output remains private and is never treated as delivery",async t=>{
+ const {fixtures,record,add,sync,final,history}=await nativeBoard(t);
+ const key=(await add()).native_actions[0].arguments.task_name;
+ fixtures.list=[record(key)];
+ fixtures.turns=[final('work-a',"[swarm:unrelated] done private text")];
+ const s=await sync();
+ assert.equal(s.roster[1].state,"review");assert.equal(s.roster[1].needs_report,true);
+ assert.equal(history().length,1);
+ assert(!JSON.stringify(s).includes("private text"));
+});
+test("native agent cannot be silently re-launched or controlled by independent worker code",async t=>{
+ const {fixtures,record,add,sync,final,history,runner,rpc,store,calls}=await nativeBoard(t);
+ const key=(await add()).native_actions[0].arguments.task_name;
+ fixtures.list=[record(key)];
+ fixtures.turns=[{id:"busy",status:"inProgress",items:[]}];
+ const live=await sync(),agent=live.roster[1];
+ await assert.rejects(runner.direct(sid,agent.name,"private"),/NATIVE_ONLY/);
+ await assert.rejects(runner.handleSwarmTool(caller,{action:"model",name:agent.name,model:"test-only"}),/NATIVE_MODEL/);
+ await assert.rejects(runner.changeTeam(sid,{action:"remove",room:sid,revision:live.revision,instance_id:agent.instance_id}),/NATIVE_BUSY/);
+ fixtures.turns=[final("busy","[swarm:"+key+"] done first")];
+ const after=await sync();
+ await rpc("set_worker_mode",{room:sid,revision:after.revision,worker_mode:"independent"});
+ const ret=await rpc("team_mode",{action:"assign",user_requested:true,room:sid,
+   revision:store.teamState(sid).revision,tasks:[{member:agent.name,text:"Second task"}]});
+ await wait(15);
+ assert.equal(ret.native_actions[0].tool,"followup_task");
+ assert.equal(ret.native_actions[0].arguments.target,agent.native_path);
+ assert.equal(store.getActiveMemberByName(sid,agent.name).threadId,agent.thread_id);
+ const seq=ret.native_actions[0].seq;
+ fixtures.turns.push(final("next","[swarm:"+key+"_"+seq+"] done second"));
+ const finished=await sync();assert.equal(finished.completed,1);assert.equal(finished.native_actions.length,0);
+ assert.equal(history().filter(p=>p.kind==="done").length,2);
+ const removed=await rpc("team_mode",{action:"remove",room:sid,revision:finished.revision,instance_id:agent.instance_id});
+ assert.equal(removed.worker_count,0);
+ assert(calls.every(c=>["thread/read","thread/list"].includes(c.method)));
 });

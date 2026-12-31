@@ -45,11 +45,20 @@ try{
   assert(readFileSync(path.join(plugin,"skills/swarm/agents/openai.yaml"),"utf8").includes("allow_implicit_invocation: false"));
   await assert.rejects(tool("open_board",start),/SWARM_EXPLICIT_REQUEST_REQUIRED/);
   await assert.rejects(tool("open_board",{...start,user_requested:true}),/TEAM_NAME_REQUIRED/);
-  assert((await tool("team_board")).structuredContent.empty);
+  const empty=(await tool("team_board")).structuredContent;
+  assert(empty.empty);assert.equal(empty.worker_mode,"native");
+  for(const mode of ["independent","native"]){
+    const changed=(await tool("set_worker_mode",{worker_mode:mode})).structuredContent;
+    assert(changed.saved);assert.equal(changed.worker_mode,mode);
+    const view=(await tool("team_board")).structuredContent;
+    assert(view.empty);assert.equal(view.worker_mode,mode);
+  }
+  console.log("PASS empty mode selection does not start a team");
   assert(!(await tool("team_mode",{action:"status"})).structuredContent.enabled);
   const board=(await tool("open_board",{...start,user_requested:true,team_name:"即兴组名",group_label:"环节"})).structuredContent;
   const room=board.room;
   assert.equal(board.team.team_name,"即兴组名");
+  assert.equal(board.team.worker_mode,"native");
   assert.deepEqual((await tool("team_context",{session_id:"fixture-stdio-host"})).structuredContent,{});
   console.log("PASS explicit use only · no prompt hook context · supplied names and groups required");
   assert(room);assert.equal((await tool("panel_status")).structuredContent.ready,false);

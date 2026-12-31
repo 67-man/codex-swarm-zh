@@ -203,7 +203,7 @@ export class TurnDriver {
       const fresh = this.deps.store.getMemberByInstanceId(swarm.swarmId, target.instanceId);
       if (!fresh || fresh.phase !== "RUNNING") continue;
 
-      if (authBlocked(fresh) || this.deps.store.teamState(swarm.swarmId)?.paused) {
+      if (authBlocked(fresh) || this.deps.store.isNative(swarm.swarmId,fresh.instanceId) || this.deps.store.teamState(swarm.swarmId)?.paused) {
         // Keep the message and its unread cursor. No RPC and no false wake acknowledgement.
         queuedTargets.push(fresh.logicalName);
         continue;
@@ -772,7 +772,7 @@ export class TurnDriver {
       let anyStopped = false;
       const interruptedWorkers: string[] = [];
       for (const m of this.deps.store.listMembers(swarm.swarmId, { includeKilled: false })) {
-        if (m.role === "worker" && m.runState !== "stopped") {
+        if (m.role === "worker" && m.runState !== "stopped" && !this.deps.store.isNative(swarm.swarmId,m.instanceId)) {
           const wasWorking = m.runState === "working" || m.activeTurnId !== null;
           const updated = this.deps.store.updateMemberRuntime(swarm.swarmId, m.instanceId, {
             runState: "stopped",

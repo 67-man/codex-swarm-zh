@@ -1,6 +1,6 @@
 {
   "name": "swarm",
-  "version": "0.2.0-beta.11",
+  "version": "0.2.0-beta.12",
   "description": "仅按用户明确要求开启蜂群。主 Agent 为团队和成员取名、按职责分组，在同一目标内持续协作。",
   "author": {
     "name": "67-man"
@@ -11,8 +11,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "蜂群 · Swarm 中文版",
-    "shortDescription": "按需开启，主 Agent 取名分组，关系图展示部门协作",
-    "longDescription": "通过独立的 Codex 工作线程拆分任务、互相点名和复核结果。需要 Node.js 与已登录的 Codex CLI，工作线程会消耗额度。",
+    "shortDescription": "按需开启，在原生子智能体和独立线程之间选择",
+    "longDescription": "支持 Codex 原生子智能体与插件独立线程两种方式，跟踪任务、分组和交接。需要 Node.js 与已登录的 Codex CLI，工作线程会消耗额度。",
     "category": "Productivity",
     "capabilities": [
       "Read",

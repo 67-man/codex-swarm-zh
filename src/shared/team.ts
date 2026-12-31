@@ -4,7 +4,21 @@ import {z} from "zod/v4";
 export const teamName=z.string().trim().min(1).max(36).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 export const groupName=z.string().trim().min(1).max(24).regex(/^[^@#\r\n\t]+$/);
 export const groupLabel=z.string().trim().max(16).regex(/^[^\p{Cc}\p{Cf}]*$/u);
-export type TeamIdentity = {name:string;groupLabel?:string};
+export const workerMode=z.enum(["native","independent"]);
+export type WorkerMode=z.infer<typeof workerMode>;
+export type TeamIdentity = {name:string;groupLabel?:string;workerMode?:WorkerMode};
+export type NativePlan={
+  task:string; name:string; key:string; group:string|null; brief:string; summary?:string;
+  model?:string; effort?:import("./contracts.js").EffortLevel; verifier?:boolean;
+  next?:Array<{summary:string;text:string}>; created:number; owned:string[];
+};
+export type NativeWorker={
+  task:string; path:string; hostName?:string; brief:number; lastTurn?:string; waitingForReport?:boolean;
+  confirmedEffort?:import("./contracts.js").EffortLevel;
+};
+// Legacy teams retain their transport. New teams select native agents explicitly
+// at creation, irrespective of whether the host has enabled native tools.
+export const modeOf=(s:TeamState)=>s.workerMode??"independent";
 
 // Assignments are bound to instance IDs, never to reusable display aliases.
 export interface TeamJob {
@@ -27,6 +41,9 @@ export interface TeamJob {
 }
 
 export interface TeamState {
+  workerMode?:WorkerMode;
+  nativePending?:NativePlan[];
+  nativeWorkers?:Record<string,NativeWorker>;
   teamName?:string;
   groupLabel?:string;
   positions?:Record<string,string>;
@@ -44,6 +61,7 @@ export interface TeamState {
 }
 
 export const newTeam = (identity:TeamIdentity): TeamState => ({
+  workerMode:identity.workerMode??"native",
   teamName:teamName.parse(identity.name), groupLabel:groupLabel.parse(identity.groupLabel??""),
   revision: 1, startedAt: Date.now(), paused: false, groups: [], names: {}, roles: {},
   jobs: [], nextId: 1, completed: 0

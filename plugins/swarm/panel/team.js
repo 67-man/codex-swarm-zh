@@ -60,6 +60,24 @@
   #sw-team :is(button,summary):focus-visible{outline:2px solid currentColor;outline-offset:-2px}
   #sw-team .tm-top,#sw-team .tm-who{display:flex;align-items:center;gap:6px;min-width:0}
   #sw-team .tm-top{min-height:24px;color:var(--hint)}
+  #sw-team .tm-mode{display:flex;align-items:center;gap:8px;margin:4px 0;min-width:0}
+  #sw-team .tm-mode-label{color:var(--hint);font-size:11px;flex:none}
+  #sw-team .tm-modes{display:flex;min-width:0;align-items:center;border-radius:9px;gap:1px;background:var(--wash);
+    border:1px solid var(--rule);padding:2px;max-width:100%}
+  #sw-team .tm-modes button{display:inline-flex;justify-content:center;gap:4px;padding:3px 8px;line-height:16px;
+    font-size:11.5px;font-weight:500;border-radius:6px;transition:background-color .16s,color .16s}
+  #sw-team .tm-modes svg{flex:none;width:13px;height:13px}
+  #sw-team .tm-modes [aria-pressed=true]{color:var(--ink);background:var(--paper);box-shadow:0 1px 3px #0002,0 0 0 .5px var(--rule)}
+  #sw-team .tm-modes [aria-pressed=true] svg{color:light-dark(#137465,#7adcc1)}
+  #sw-team .tm-modes [aria-busy=true]{opacity:.62}
+  #sw-team .tm-pending{color:var(--hint);font-size:11px;margin-top:3px;overflow-wrap:anywhere}
+  #sw-team .tm-origin{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--hint);font-size:11px}
+  @container (max-width:278px){
+    #sw-team .tm-mode-label{display:none}
+    #sw-team .tm-modes button{padding-inline:5px}
+  }
+  @container (max-width:215px){#sw-team .tm-modes svg{display:none}}
+  @container (max-width:179px){#sw-team .tm-modes{flex-wrap:wrap}}
   #sw-team .tm-fold{font-weight:600;color:var(--ink);padding-left:0;flex-shrink:1;max-width:68%;overflow:hidden}
   #sw-team .tm-title{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   #sw-team .tm-pencil{width:24px;height:24px;padding:3px;justify-content:center;flex:none}
@@ -152,14 +170,63 @@
   document.addEventListener("keydown",e=>{
     const m=menu();if(m&&e.key==="Escape"){m.open=false;m.querySelector("summary").focus();e.preventDefault()}
   });
-  let lastData,lastSend;
+  let lastData,lastSend,lastChange,changing=false;
+  const modeName=mode=>mode==="native"?"原生子智能体":"独立线程";
+  function modeSwitch(d,change,ask){
+    const value=d.team?.worker_mode??d.worker_mode;
+    if(!value||!change||!d.empty&&(d.archived||!d.team?.enabled))return;
+    const line=el("div","tm-mode");
+    const group=el("div","tm-modes");
+    group.setAttribute("role","group");
+    group.setAttribute("aria-label","新增成员的运行方式");
+    line.append(el("span","tm-mode-label","新增成员"),group);
+    const waiting=d.team?.pending_native||[];
+    for(const mode of ["native","independent"]){
+      const label=modeName(mode);
+      const b=btn("",async()=>{
+        if(changing||mode===value||lastRoom!==d.room)return;
+        if(waiting.length){status="先同步待加入的原生子智能体，再切换模式。";previous="";render(lastData,lastSend,lastChange);return}
+        changing=true;
+        b.setAttribute("aria-busy","true");
+        const key=d.room;
+        try{
+          const saved=await change({worker_mode:mode,...(d.room?{room:d.room,revision:d.team.revision}:{})});
+          if(!saved?.saved||saved.worker_mode!==mode)throw Error("未收到保存结果，请核对看板。");
+          if(lastRoom!==key)return;
+          if(lastData.empty)lastData={...lastData,worker_mode:mode};
+          else if(lastData.team&&saved.revision>=lastData.team.revision)
+            lastData={...lastData,team:{...lastData.team,worker_mode:mode,revision:saved.revision}};
+          status="";
+        }catch(err){
+          if(lastRoom===key)status=String(err.message||err).includes("TEAM_CHANGED")?"团队已更新，请核对后再切换。":String(err.message||"暂时无法切换。").slice(0,108);
+        }finally{
+          changing=false;
+          if(lastRoom===key){previous="";render(lastData,lastSend,lastChange);root.querySelector(".tm-modes [aria-pressed=true]")?.focus({preventScroll:true})}
+        }
+      });
+      b.dataset.mode=mode;b.setAttribute("aria-pressed",String(mode===value));
+      b.title=(mode==="native"?"由主会话使用 Codex 原生子智能体":"由插件创建独立 Codex 线程")+"。只影响新加入的成员，不启动任务。";
+      b.innerHTML=mode==="native"?
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="3" r="1.9"/><circle cx="3.5" cy="12.5" r="1.9"/><circle cx="12.5" cy="12.5" r="1.9"/><path d="M8 5v2.4M3.5 10.6V9q0-1.6 1.6-1.6h5.8q1.6 0 1.6 1.6v1.6"/></svg>':
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><rect x="1.5" y="4.5" width="10" height="9.5" rx="2"/><path d="M5 2h7q2.5 0 2.5 2.5v6"/></svg>';
+      b.append(el("span","",label));group.append(b);
+    }
+    root.append(line);
+    const pending=waiting.length?"待确认加入 · "+waiting.map(p=>p.name).join("、"):"";
+    if(pending||d.native_sync_issue){
+      const note=el("div","tm-pending",d.native_sync_issue||pending);
+      note.setAttribute("role","status");
+      note.append(btn("核对",e=>ask(e,"仅核对当前团队原生子智能体。用 list_agents 和 native_sync 确认已加入成员。对确定创建失败的名额用 cancel_unstarted 清理，不新建、不派工、不停止已有成员。")));
+      root.append(note);
+    }
+  }
   document.addEventListener("swarm-scope-change",()=>{
     if(lastData){
-      previous="";detail="";folded=false;render(lastData,lastSend);
+      previous="";detail="";folded=false;render(lastData,lastSend,lastChange);
     }
   });
-  function render(d,send){
-    lastData=d;lastSend=send;
+  function render(d,send,change){
+    lastData=d;lastSend=send;lastChange=change;
     const anchor=document.querySelector(".header-row,main > header");
     if(!anchor)return;
     if(lastRoom!==d.room){lastRoom=d.room;selected="";detail="";folded=false;status="";previous=""}
@@ -176,11 +243,11 @@
     // never changes the count, posts a message, or starts an extra turn.
     const workerCount=people.filter(m=>m.name!=="coordinator"&&m.status!=="retired").length;
     const warning=disabled||d.empty||workerCount<=3?"":"已有 "+workerCount+" 名 worker，并行工作可能加快额度消耗。";
-    const mark=JSON.stringify([d.room,disabled,d.empty,warning,d.title,d.profile_editor,team?.team_name,team?.group_label,team?.revision,team?.paused,team?.groups,people,
+    const mark=JSON.stringify([d.room,disabled,d.empty,warning,d.title,d.worker_mode,team?.worker_mode,team?.pending_native,d.native_sync_issue,d.profile_editor,team?.team_name,team?.group_label,team?.revision,team?.paused,team?.groups,people,
       members.map(m=>[m.name,m.effort,m.reported_effort,m.model]),folded,selected,detail,status,!!window.SwarmHive?.beeSrc]);
     if(previous===mark)return;
     previous=mark;
-    const refresh=()=>render(d,send);
+    const refresh=()=>render(d,send,change);
     const ask=async(e,text)=>{
       const button=e.currentTarget;
       if(button.disabled)return;
@@ -194,6 +261,7 @@
     const top=el("div","tm-top");
     const prior=root.querySelector(".tm-warning");
     root.replaceChildren(top);
+    modeSwitch(d,change,ask);
     if(warning){
       const note=prior||el("div","tm-warning");
       note.setAttribute("role","status");
@@ -204,7 +272,8 @@
       }else if(note.lastChild.textContent!==warning)note.lastChild.textContent=warning;
       root.append(note);
     }
-    const start=()=>btn("打开蜂群",e=>ask(e,"打开蜂群，按当前目标分工并保留这支团队。"));
+    const start=()=>btn("打开蜂群",e=>ask(e,d.worker_mode?
+      "打开蜂群，使用"+modeName(d.worker_mode)+"，按当前目标分工并保留这支团队。":"打开蜂群，按当前目标分工并保留这支团队。"));
     if(d.empty){
       top.append(el("span","tm-empty","本对话还没有团队"),start());
       if(status)root.append(el("div","tm-note",status));return;
@@ -260,6 +329,8 @@
       const card=btn("",()=>{if(window.SwarmProfile&&d.profile_editor){window.SwarmProfile.open(address);return}detail=detail===id?"":id;refresh();
         Array.from(root.querySelectorAll(".tm-card")).find(b=>b.dataset.member===address)?.focus({preventScroll:true})
       },"tm-card "+(team?"tm-person":"tm-regular"));
+      const source=m.worker_mode||model.worker_mode;
+      if(source)card.dataset.mode=source;
       card.dataset.member=address;card.dataset.state=state;
       card.setAttribute("aria-pressed",String(detail===id));
       const face=el("span","tm-face"),img=el("img","tm-bee");
@@ -273,7 +344,9 @@
       who.append(el("span","tm-name",address),effort);
       copy.append(who,el("span","tm-task",activity));
       const labels=window.SwarmScope.labels(m.name);
-      if(!selected&&labels.length){
+      const mixed=source&&people.some(other=>other.worker_mode&&source!==other.worker_mode);
+      if(mixed||source&&source!==team?.worker_mode)labels.unshift(source==="native"?"原生":"独立");
+      if(labels.length&&(!selected||mixed||source&&source!==team?.worker_mode)){
         const line=el("span","tm-affiliation");
         labels.forEach((label,i)=>{
           if(i)line.append(" · ");
@@ -283,7 +356,7 @@
         });
         line.title=line.textContent;copy.append(line);
       }card.append(face,copy);
-      card.title="@"+address+" · "+statusText+"\n"+task+"\n"+effort.title+(d.profile_editor?"\n点击查看与编辑":"");
+      card.title="@"+address+(source?" · "+modeName(source):"")+" · "+statusText+"\n"+task+"\n"+effort.title+(d.profile_editor?"\n点击查看与编辑":"");
       card.setAttribute("aria-label",card.title);grid.append(card);
       if(detail===id){
         lines=["@"+address+" · "+statusText+" · "+effort.title,task];
@@ -296,5 +369,10 @@
     root.append(grid);grid.scrollTop=restore;
     if(lines)root.append(el("div","tm-detail",lines.join("\n")));
   }
-  window.SwarmTeam=Object.freeze({render});
+  function relay(room,m,text){
+    if(!m.native_path||!m.instance_id)throw Error("原生成员尚未绑定，请先核对成员。");
+    return "$swarm 请仅转达给当前蜂群原生子智能体 "+m.native_path+" [room "+room+"] [instance "+m.instance_id+
+      "]。核实仍为同一人。工作中用 send_message，待命时用 followup_task，不要创建替代成员或公开原文。\n"+text;
+  }
+  window.SwarmTeam=Object.freeze({render,relay});
 })();

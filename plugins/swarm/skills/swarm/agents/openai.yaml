@@ -1,6 +1,6 @@
 interface:
   display_name: "蜂群 · Swarm"
-  short_description: "明确开启后按部门协作，旋转关系图查看分工和往来"
+  short_description: "按需开启，选择原生子智能体或独立线程，旋转关系图查看分工"
   default_prompt: "用 $swarm 处理当前目标，由主 Agent 为团队和成员取名、按职责分组，并持续协作到验收。"
   brand_color: "#B1780D"
 policy:

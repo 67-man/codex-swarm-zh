@@ -1,7 +1,7 @@
 import {z} from "zod/v4";
 import {COORDINATOR_INSTANCE_ID as LEAD} from "../shared/constants.js";
 import type {MemberRecord, SwarmRecord} from "../shared/contracts.js";
-import {teamName,groupName,groupLabel,type TeamState,type TeamJob,type TeamIdentity} from "../shared/team.js";
+import {teamName,groupName,groupLabel,workerMode,modeOf,type TeamState,type TeamJob,type TeamIdentity} from "../shared/team.js";
 export {teamName,groupName,groupLabel};
 import type {SwarmStore} from "../store/swarm-store.js";
 import type {WakeupScheduler} from "./wakeup-scheduler.js";
@@ -24,6 +24,7 @@ export const teamInput = z.strictObject({
   instance_id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,23}#[1-9][0-9]*$/).optional().describe("remove 可使用 status 中的在队成员实例标识。"),
   room:z.string().uuid().optional(), revision:z.number().int().positive().optional(),
   user_requested:z.literal(true).optional().describe("仅当用户明确要求蜂群处理该目标时，enable、resume、assign、返修传 true。旧团队和普通工作不构成授权。"),
+  worker_mode:workerMode.optional().describe("用户选择新增成员方式时用 organize 切换。native 是主会话的原生子智能体，independent 是独立线程。不改变已有成员。"),
   team_name:teamName.optional().describe("首次启用由主 Agent 即兴取英文队名。沿用已有名称，用户指定中英文名优先。"),
   group_label:groupLabel.optional().describe("按任务自选分类称呼，如制作环节、交付模块、研究方向。没有必要就留空。"),
   groups:z.array(group).max(16).optional().describe("大型任务初次分工时按实际协作关系整理。完整分类清单，按项目命名。成员可用当前中文名、英文名或原标识。可跨类协作。"),
@@ -141,12 +142,14 @@ export class TeamCoordinator {
     const pending=state.jobs.filter(j=>!terminal(j));
     return {
       enabled:!state.closedAt, paused:state.paused, revision:state.revision, started_at_ms:state.startedAt,
-      team_name:state.teamName,group_label:state.groupLabel||"",
+      team_name:state.teamName,group_label:state.groupLabel||"",worker_mode:modeOf(state),
+      pending_native:(state.nativePending??[]).map(p=>({name:p.name,task_name:p.task,group:p.group,summary:p.summary})) ,
       completed:state.completed, closed_at_ms:state.closedAt,
       groups:state.groups.map(g=>({name:g.name,members:g.members
         .filter(id=>room.status!=="ACTIVE"||live.some(m=>m.instanceId===id)).map(alias)})).filter(g=>g.members.length),
       roster:live.map(m=>{
         const id=m.instanceId;
+        const native=state.nativeWorkers?.[id];
         const current=pending.find(j=>j.owner===id && j.state==="running");
         const review=pending.find(j=>j.owner===id && j.state==="review");
         const latest=state.jobs.findLast(j=>j.owner===id&&j.state==="done"&&j.reply!==undefined&&j.reply===m.lastPostSeq);
@@ -157,11 +160,13 @@ export class TeamCoordinator {
         const noteText=note&&note.turn===m.lastCompletedTurnId&&note.job===current?.id?note.text:undefined;
         const position=state.positions?.[id]??m.profile?.position;
         return {name:m.logicalName,display_name:memberLabel(m,state.names[id]),instance_id:id,thread_id:m.threadId,
+          worker_mode:m.role==="coordinator"?undefined:native?"native":"independent",
+          native_path:native?.path,native_nickname:native?.hostName,needs_report:native?.waitingForReport,
           position:position||(m.role==="coordinator"?"协调者":undefined),
           current_work:noteText||job?.summary||undefined,
           work_note:noteText,job_id:job?.id,last_work:latest?.summary||latest?.text?.slice(0,60),
           responsibility:role, task:job?.text ?? (m.role==="coordinator"&&role==="分工、整合与验收" ? room.title : role),
-          state:m.lastErrorCode?"blocked":m.runState==="working"?"working":review?"review":job?"queued":"standby",
+          state:m.lastErrorCode?"blocked":m.runState==="working"?"working":review?"review":job?"queued":native?.waitingForReport?"review":"standby",
           pending:pending.filter(j=>j.owner===id&&j.state==="queued").length, last_post_seq:m.lastPostSeq,
           last_error_code:m.lastErrorCode, resume_on_demand:m.role==="worker" && m.runState==="stopped"&&!m.lastErrorCode};
       }),
@@ -248,7 +253,11 @@ export class TeamCoordinator {
       switch(input.action){
         case "organize": {
           if (!input.groups && !input.roles && !input.positions && !input.current_work &&
-            !input.team_name && input.group_label===undefined)throw Error("请提供团队名、协作分类、职位或当前工作。");
+            !input.worker_mode && !input.team_name && input.group_label===undefined)throw Error("请提供团队名、协作分类、职位或当前工作。");
+          if(input.worker_mode && input.worker_mode!==modeOf(t)){
+            if(t.nativePending?.length)throw Error("NATIVE_PENDING: 先同步或撤销未加入的原生名额，再切换。不会重派。");
+            t.workerMode=input.worker_mode;
+          }
           if(input.team_name)t.teamName=input.team_name;
           if(input.group_label!==undefined)t.groupLabel=input.group_label;
           if (input.groups) {
@@ -318,6 +327,7 @@ export class TeamCoordinator {
           break;
         }
         case "close": {
+          if(t.nativePending?.length)throw Error("NATIVE_PENDING: 先核对待加入的原生子智能体。");
           if (!input.confirm_close || input.expected_head_seq!==this.store.getSwarm(room)?.headSeq)
             throw Error("确认用户要关闭团队后提供 confirm_close=true 和最新 expected_head_seq。");
           if(workers.some(m=>m.runState==="working"||m.activeTurnId||this.wakes.hasPendingWork(room,m.instanceId)))
