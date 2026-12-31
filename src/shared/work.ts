@@ -1,5 +1,6 @@
 // Work contracts describe deliverables, never occupations, tool access or team size.
 import {z} from "zod/v4";
+import {academicIssue,academicTrack,academicTracks,isAcademic,trackIds} from "./academic.js";
 
 const fields=(id:string,label:string,unit:string,parts:string,evidence:string[],verify:string)=>
   ({id,label,unit,parts,evidence,verify});
@@ -8,6 +9,8 @@ export const guides=[
   fields("web","网站与应用","路由、组件或用户流程","布局、交互、可访问性",["环境","交互结果"],"记录尺寸与设备，检查真实操作、错误状态及窄屏，构建通过不能代替交互验证。"),
   fields("data","数据分析","数据集版本、指标或图表","口径、清洗、计算",["样本口径","复算结果"],"报告样本范围、空值和去重规则，用独立计算复核关键指标。"),
   fields("sheet","表格与财务报表","工作表与单元格范围","数据、公式、显示",["公式或来源","核对值"],"核对重算后的数值、单位、汇总勾稽和异常单元格。"),
+  fields("academic","学术研究","研究问题、主张、研究或稿件版本","方案、检索、证据、分析、复现、评审",academicTracks.evidence.fields,
+    "按研究任务核实原始材料、证据边界和反例。缺少资料就如实记录，不得编造引用、数据或已完成的验证。"),
   fields("research","研究与检索","问题、论点或引用","来源、摘录、反证",["来源定位","支持范围"],"逐条对应原文位置、日期与可支持的结论，列明冲突或未知，不凭链接断言。"),
   fields("document","写作与文档","文档、章节或段落","事实、结构、语气、排版",["段落定位","校对结果"],"核对原意、事实和术语，检查最终导出版本的可读性。"),
   fields("slides","演示文稿","页码、图表或母版","论点、数据、版式",["页码","放映检查"],"核对数据来源，在放映或导出版本检查裁切、遮挡和阅读顺序。"),
@@ -30,7 +33,7 @@ const area=field(36);
 const safeKey=field(30).refine(s=>!["__proto__","constructor","prototype"].includes(s.toLowerCase()),"保留键名");
 const distinct=(v:string[])=>new Set(v).size===v.length;
 export function guide(name:string){
-  const key=name.trim().toLowerCase();
+  const key=isAcademic(name)?"academic":name.trim().toLowerCase();
   return guides.find(g=>g.id===key||g.label===key)??{...guides.at(-1)!,id:key,label:name.trim()};
 }
 export const briefPatch=z.strictObject({
@@ -44,6 +47,7 @@ const span=z.strictObject({start:z.number().nonnegative().finite(),end:z.number(
 const range=z.string().trim().regex(/^\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}(?::\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})?$/);
 export const workUnit=z.strictObject({
   area:area.describe("工作领域。用 team_mode 的 guide 查询，或填自定义领域。"),
+  track:z.enum(trackIds).optional().describe("学术研究阶段。area=academic 时使用，省略默认主张核验。用 guide 的 academic_tracks 查具体要求。"),
   target:field(160).describe("成果的稳定定位。跨领域指向同一对象时使用相同标识。"),
   part:field(60).optional().describe("独立部分，如公式、版式或机位。省略视作整个对象。"),
   cells:range.optional().describe("同一工作表内的 A1 单元格或矩形范围。target 指向工作表。"),
@@ -52,7 +56,9 @@ export const workUnit=z.strictObject({
   fields:z.array(safeKey).min(1).max(6).refine(distinct).optional().describe("覆盖领域默认的证据字段，按验收目标决定。"),
   review:z.enum(["report","coordinator","user"]).optional().describe("普通交接可按报告放行。重要选择交协调者，用户指定要过目才用 user。"),
   base:z.number().int().nonnegative().optional().describe("可选，已知的同一对象和部分的上一次有效变更编号。0 表示无前次变更。")
-});
+}).refine(u=>!u.track||isAcademic(u.area),{message:"track 仅用于学术研究。"})
+  .refine(u=>!u.track||!u.fields||academicTracks[u.track].fields.every(f=>u.fields!.includes(f)),
+    {message:"指定学术阶段时请沿用该阶段的必要证据字段。"});
 export const nextWork=z.strictObject({summary:field(32),text:z.string().trim().min(1).max(6000),unit:workUnit.optional()});
 export const delivery=z.strictObject({
   artifact:field(240).describe("可核对的成果位置及版本，只记公开定位，不包含密钥。"),
@@ -129,7 +135,13 @@ export function overlaps(a:WorkUnit,b:WorkUnit){
 export function baseVersion(receipts:Receipt[]|undefined,unit:WorkUnit){
   return receipts?.findLast(r=>r.unit.effect==="change"&&overlaps(r.unit,unit))?.job??0;
 }
-export function fieldsFor(unit:WorkUnit){return unit.fields??guide(unit.area).evidence}
+export function fieldsFor(unit:WorkUnit){return unit.fields??academicTrack(unit)?.fields??guide(unit.area).evidence}
+export function reviewFor(unit:WorkUnit){
+  if(unit.review==="user")return "user";
+  const research=academicTrack(unit);
+  if(research?.review==="coordinator")return "coordinator";
+  return unit.review??research?.review??"report";
+}
 export function instruction(plan?:Brief,unit?:WorkUnit,base?:number){
   const lines:string[]=[];
   if(plan){
@@ -142,7 +154,9 @@ export function instruction(plan?:Brief,unit?:WorkUnit,base?:number){
     if(!unit)lines.push(...plan.areas.slice(0,3).map(k=>guide(k).label+" · "+guide(k).verify));
   }
   if(unit){
-    const g=guide(unit.area);
+    const g=guide(unit.area),track=academicTrack(unit);
+    if(track)lines.push("研究任务 · "+track.label+"。"+track.instruction,
+      "只提供允许公开的简短证据，原始材料保留在获准的位置。主会话另行核对重要主张。");
     const example={artifact:"实际成果位置与版本",checks:Object.fromEntries(fieldsFor(unit).map(f=>[f,"实际依据"])),
       result:"pass",...(unit.effect==="change"?{before:"变更前实测值",after:"变更后实测值"}:{})};
     lines.push(g.label+" · "+unit.target+(unit.cells?"!"+unit.cells:"")+(unit.span?" ["+unit.span.start+"–"+unit.span.end+"]":"")+(unit.part?" / "+unit.part:"")+" · 基线 "+(base??unit.base??0),g.verify,
@@ -163,6 +177,8 @@ export function deliveryIssue(unit:WorkUnit,r?:Delivery){
   if(empty(r.artifact))return "缺少成果位置和版本";
   const missing=fieldsFor(unit).filter(f=>!Object.hasOwn(r.checks,f)||empty(r.checks[f]));
   if(missing.length)return "缺少证据 · "+missing.join("、");
+  const academic=academicIssue(unit,r.checks);
+  if(academic)return academic;
   if(unit.effect==="change"){
     if(empty(r.before)||empty(r.after))return "需要可比较的前后值";
     if(normal(r.before!)===normal(r.after!))return "报告的前后值相同，请复查实际效果";

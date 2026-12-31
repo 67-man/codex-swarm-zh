@@ -310,7 +310,7 @@
     }
     if(!lead&&m.work_item&&window.SwarmWork){
       const w=m.work_item;
-      const lines=[w.unit&&window.SwarmWork.labelUnit(w.unit),w.reason,
+      const lines=[w.academic_stage&&"研究环节 · "+w.academic_stage,w.unit&&window.SwarmWork.labelUnit(w.unit),w.reason,
         w.proof?.length&&"验收依据 · "+w.proof.join("、"),w.next&&"下一项 T"+w.next.job+" · "+w.next.summary,
         w.report&&"待核对 · "+w.report.artifact,
         w.report?.before&&w.report?.after?w.report.before+" → "+w.report.after:null,

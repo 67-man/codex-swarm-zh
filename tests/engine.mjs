@@ -1260,10 +1260,11 @@ const postWork=async(f,i,proof)=>{
 test("work guides cover every declared domain and allow a custom evidence contract",async t=>{
  const {rpc,calls}=await boardTeam(t,0);
  const info=await rpc("team_mode",{action:"guide"});
- assert.equal(info.areas.length,19);assert.equal(new Set(info.areas.map(a=>a.id)).size,19);
+ assert.equal(info.areas.length,20);assert.equal(new Set(info.areas.map(a=>a.id)).size,20);
  assert.equal(calls.length,0);
  for(const g of info.areas){
   const u=unitOf(g.id),sample=proofOf(u);
+  if(g.id==="academic")Object.assign(sample.checks,{"访问层级":"原始材料","证据关系":"支持"});
   assert.equal(guide(g.label).id,g.id);
   assert.equal(deliveryIssue(u,sample),undefined);
   delete sample.checks[g.evidence[0]];
@@ -1498,4 +1499,87 @@ test("work a check that overlapped a newly delivered change is held for revalida
  await waitFor(()=>f.get(1).activeTurnId&&f.get(2).activeTurnId);
  await postWork(f,2,proofOf(edit));await postWork(f,1,proofOf(check));
  assert.equal(f.team().completed,1);assert.match(f.team().tasks[0].issue,/基线/);
+});
+
+
+// Academic tasks keep the same turn and evidence controls as other work.
+import {academicCatalog,academicTracks,academicTrack} from '../build/shared/academic.js';
+import {fieldsFor,reviewFor} from '../build/shared/work.js';
+const academicExample=(access="原始材料",relation="支持")=>({
+  result:"pass",artifact:"合成测试表 v2",checks:{"主张编号":"C1","来源与版本":"S1 · 测试版",
+  "访问层级":access,"原文定位":"第 4 页表 2","证据关系":relation,"边界与反证":"仅测试情境，未推及真实人群"}
+});
+test("academic all tracks have compatible defaults, instructions and non-overridable core fields",async t=>{
+  const {rpc,history,calls}=await boardTeam(t,0);
+  const a=await rpc('team_mode',{action:'guide',area:'学术研究'});
+  assert.equal(a.areas[0].id,"academic");assert.equal(a.academic_tracks.length,12);
+  assert.equal(guide("research").label,"研究与检索");
+  for(const q of academicCatalog()){
+    const u=workUnit.parse({...q.unit,target:"fixture"});
+    assert.deepEqual(fieldsFor(u),q.fields);
+    assert.equal(reviewFor(u),q.review);
+    assert.equal(academicTrack(q.compatible_unit).label,q.label);
+    assert(instruction(undefined,u).includes(q.label));
+    assert(!workUnit.safeParse({...u,fields:["underspecified"]}).success);
+    assert(!workUnit.safeParse({...u,area:"data"}).success);
+    const receipt=q.id==="evidence"?academicExample():proofOf({...u,fields:q.fields});
+    assert.equal(deliveryIssue(u,receipt),undefined);
+    delete receipt.checks[q.fields[0]];
+    assert(deliveryIssue(u,receipt));
+  }
+  assert.equal(reviewFor({area:"academic",target:"x",review:"report"}),"coordinator");
+  assert.equal(reviewFor({area:"academic",target:"x",track:"search",review:"user"}),"user");
+  const custom=workUnit.parse({area:'academic',target:'old',fields:['旧版自定义']});
+  assert.deepEqual(fieldsFor(custom),['旧版自定义']);assert.equal(academicTrack(custom),undefined);
+  assert.equal(history().length,0);assert.equal(calls.length,0);
+});
+test("academic missing full material, weak locators and retractions cannot count as conclusive proof",()=>{
+  const u=unitOf('academic','C1',{track:'evidence'});
+  for(const access of ['书目','未获取','摘要']){
+    assert(deliveryIssue(u,academicExample(access)));
+    assert.equal(deliveryIssue(u,academicExample(access,'不足')),undefined);
+  }
+  const withdrawn=academicExample();withdrawn.checks['来源与版本']='S1 · 已撤回';
+  assert.match(deliveryIssue(u,withdrawn),/撤回/);
+  const weak=academicExample();weak.checks['原文定位']='10.12345/mock';
+  assert.match(deliveryIssue(u,weak),/定位/);
+  const conflict=academicExample('全文','混合');assert.equal(deliveryIssue(u,conflict),undefined);
+});
+test("academic claim verification must precede writing, even if a report requests automatic acceptance",async t=>{
+  const f=await boardTeam(t,2);
+  const unit=unitOf("academic","C1",{track:"evidence",review:"report"});
+  await f.act("brief",{user_requested:true,brief:{goal:"合成资料核对",criteria:"逐条核对依据",areas:["academic","document"]}});
+  await f.act("assign",{tasks:[{member:"member1",text:"追溯主张",unit},{member:"member2",text:"撰写段落",
+    unit:unitOf("academic","第一节",{track:"manuscript"}),after:[1]}]});
+  assert.equal(f.team().roster[1].work_item.academic_stage,"主张与出处");
+  await postWork(f,1,academicExample("书目"));
+  assert.equal(f.team().tasks[0].state,"review");assert.match(f.team().tasks[0].issue,/书目/);
+  assert(!f.get(2).activeTurnId);
+  const accept=()=>({job:1,outcome:"accept",user_requested:true,evidence:"合成记录核对",expected_head_seq:f.history().at(-1).seq});
+  await assert.rejects(f.act("resolve",accept()),/WORK_EVIDENCE/);
+  await f.act("resolve",{job:1,outcome:"retry"});await postWork(f,1,academicExample());
+  assert.equal(f.team().tasks[0].issue,"待协调者复核");assert(!f.get(2).activeTurnId);
+  await f.act("resolve",accept());await waitFor(()=>f.get(2).activeTurnId);
+  assert(f.prompts.at(-1).includes("论文与引文"));
+  assert.equal(f.team().project_work.recent[0].decision,"coordinator");
+  assert.equal(f.team().roster[2].work_item.review_by,"coordinator");
+  assert.deepEqual(f.calls.filter(c=>c.method==="turn/start").map(c=>c.thread),["fixture-1","fixture-1","fixture-2"]);
+});
+test("academic native source review forwards the accepted citation to the same child exactly once",async t=>{
+  const f=await nativeBoard(t);
+  const member={name:"Morgan",group:"资料复核",brief:"查看合成记录",summary:"核对出处",unit:unitOf("academic","C1",{track:"evidence"}),
+    next_steps:[{text:"审稿",summary:"复核结论",unit:unitOf("academic","test paper",{track:"review"})}]};
+  const plan=await f.rpc("swarm",{action:"add",user_requested:true,members:[member]});
+  const a=plan.native_actions[0].arguments;
+  assert(a.message.includes("研究任务 · 主张与出处"));
+  f.fixtures.list=[f.record(a.task_name)];
+  f.fixtures.turns=[f.final('first','[swarm:'+a.task_name+'] done 已核实\n交付 '+JSON.stringify(academicExample()))];
+  const hold=await f.sync();
+  assert.equal(hold.tasks[0].issue,"待协调者复核");assert(!hold.native_actions.length);
+  const go=await f.rpc("team_mode",{action:"resolve",outcome:"accept",room:sid,job:1,user_requested:true,
+    expected_head_seq:hold.head_seq,revision:hold.revision,evidence:"已核对合成材料与定位"});
+  const next=go.native_actions[0].arguments;
+  assert.equal(next.target,"/root/"+a.task_name);assert(next.message.includes("第 4 页表 2"));
+  assert(next.message.includes("独立评审"));assert(!next.message.includes("post_message"));
+  assert.equal(go.project_work.delivered,1);assert.equal((await f.sync()).project_work.delivered,1);
 });

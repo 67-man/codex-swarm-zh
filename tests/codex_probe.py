@@ -54,6 +54,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   hooks=request(14,'hooks/list',threadId=thread)
   assert 'team_context' not in json.dumps(hooks), 'Unexpected UserPromptSubmit hook'
   print("PASS no implicit prompt hook")
+  current=next(s for group in sk for s in group["skills"] if s["name"] in matches)
+  description_path=Path(current["path"])
+  skill_dir=description_path.parent if description_path.is_file() else description_path
+  assert (skill_dir/"references/academic.md").is_file()
+  script=skill_dir/"scripts/academic.mjs"
+  assert script.is_file()
+  rows=json.loads(subprocess.check_output(['node',str(script),'--tracks'],cwd=root,env=env,timeout=10))
+  assert len(rows)==12 and rows[3]["id"]=="evidence"
+  print("PASS packaged academic guide and local tool, twelve tracks")
   guards=[h for layer in hooks["data"] for h in layer["hooks"] if h.get("server")=="swarm" and h.get("tool")=="coordinator_guard"]
   assert sorted(h["eventName"] for h in guards)==["postToolUse","stop"],[(h.get("tool"),h.get('eventName')) for layer in hooks["data"] for h in layer["hooks"]]
   print("PASS marketplace exposes only the two coordinator guard events for Swarm")
@@ -68,6 +77,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
   assert all(x in resource['text'] for x in ("SwarmTeam","SwarmScope","SwarmGroups","SwarmComb","sc-group","sc-pulse","移出团队"))
   assert {"checkpoint","remove"}.issubset(status[0]["tools"]["team_mode"]["inputSchema"]["properties"]["action"]["enum"])
   assert "progress" in status[0]["tools"]["swarm_wait"]["inputSchema"]["properties"]["wait_until"]["enum"]
+  unit=status[0]["tools"]["swarm"]["inputSchema"]["properties"]["members"]["items"]["properties"]["unit"]
+  assert len(unit["properties"]["track"]["enum"])==12
   assert resource["_meta"]["openai/ui"]["preferredDisplayMode"]=="fullscreen"
   current=result['structuredContent']['room']
   def tool(i,which,name,args):

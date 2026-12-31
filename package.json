@@ -1,6 +1,6 @@
 {
   "name": "codex-swarm-zh",
-  "version": "0.2.0-beta.14",
+  "version": "0.2.0-beta.15",
   "private": true,
   "type": "module",
   "description": "Chinese MCP Apps board and local worker orchestration for Codex",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "tsc --project tsconfig.json && node scripts/bundle.mjs",
-    "test": "npm run build && node --no-warnings=ExperimentalWarning tests/engine.mjs && node --no-warnings=ExperimentalWarning tests/effort.mjs && node tests/identity.mjs && node --no-warnings=ExperimentalWarning tests/plugin.mjs"
+    "test": "npm run build && node --no-warnings=ExperimentalWarning tests/engine.mjs && node --no-warnings=ExperimentalWarning tests/effort.mjs && node tests/identity.mjs && node tests/academic.mjs && node --no-warnings=ExperimentalWarning tests/plugin.mjs"
   },
   "dependencies": {
     "zod": "3.25.76"

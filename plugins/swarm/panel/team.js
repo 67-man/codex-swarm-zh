@@ -217,7 +217,7 @@
     for(const m of visible){
       const w=m.work_item;
       if(!w||m.name==="coordinator")continue;
-      const pieces=[w.stage,labelUnit(w.unit),w.reason,w.next&&"下一项 · "+w.next.summary].filter(Boolean);
+      const pieces=[w.stage,w.academic_stage,labelUnit(w.unit),w.reason,w.next&&"下一项 · "+w.next.summary].filter(Boolean);
       if(pieces.length)row(m.name,pieces.join("\n"),!!w.report||w.stage==="受阻"||w.stage==="交付待验");
     }
     for(const r of [...p.recent].reverse()){

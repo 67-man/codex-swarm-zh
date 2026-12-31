@@ -11283,7 +11283,7 @@ var newTeam = (identity) => ({
 // src/shared/constants.ts
 import os2 from "node:os";
 import path3 from "node:path";
-var CODEX_SWARM_VERSION = "0.2.0-beta.14";
+var CODEX_SWARM_VERSION = "0.2.0-beta.15";
 var MAIN_CHANNEL_NAME = "main";
 var COORDINATOR_INSTANCE_ID = "coordinator#1";
 var COORDINATOR_LOGICAL_NAME = "coordinator";
@@ -11394,6 +11394,116 @@ function workerCount(roster, joining = 0) {
 // src/store/swarm-store.ts
 import fs3 from "node:fs";
 
+// src/shared/academic.ts
+function track(label, fields2, instruction2, review = "coordinator") {
+  return { label, fields: fields2, instruction: instruction2, review };
+}
+var academicTracks = {
+  protocol: track(
+    "问题与方案",
+    ["研究问题", "范围与定义", "方法与比较", "判断标准", "变更记录"],
+    "区分原定和探索分析。列清问题边界、材料、主要比较和可证伪条件；如有注册或伦理要求只记录真实状态。"
+  ),
+  search: track(
+    "文献检索",
+    ["数据库与日期", "完整检索式", "筛选范围", "命中与导出", "未覆盖来源"],
+    "记录逐库日期、语种、范围和去重前命中数，保留可重放检索式。没取得的资料列为缺口。",
+    "report"
+  ),
+  screening: track(
+    "筛选与去重",
+    ["纳排规则", "去重依据", "筛选计数", "排除原因", "研究与报告映射"],
+    "分别计算记录、报告与独立研究数。关联预印本、正式版和同队列多篇报告，保留排除理由及分歧裁决。",
+    "report"
+  ),
+  evidence: track(
+    "主张与出处",
+    ["主张编号", "来源与版本", "访问层级", "原文定位", "证据关系", "边界与反证"],
+    "每项核对一个主张与一项来源。访问层级填 全文、原始材料、摘要、书目 或 未获取。证据关系填 支持、反驳、混合、背景 或 不足。只看书目不能支持实质判断。检查撤回与更正，标明不一致。"
+  ),
+  quantitative: track(
+    "定量分析",
+    ["样本与分母", "变量与比较", "估计值与单位", "不确定性", "稳健性与限制"],
+    "按数据版本复算。区分预设与探索、多重比较、缺失与选择偏差。分开报告估计值、方向和不确定性。因果主张要有识别依据。"
+  ),
+  synthesis: track(
+    "证据综合",
+    ["研究与样本去重", "效应方向与口径", "偏倚与异质性", "合并依据", "敏感性与结论"],
+    "先确认人群、结局、时间点和单位可比。避免重复计数，不能合并时分层叙述并说明冲突与不确定性。"
+  ),
+  qualitative: track(
+    "质性分析",
+    ["语料与抽样", "匿名定位", "编码过程", "负例与反思", "解释边界"],
+    "保留编码依据、反例、替代解释和研究者立场。禁止把可识别访谈资料发到共享板。"
+  ),
+  humanities: track(
+    "人文与史料",
+    ["材料版本", "卷页或档号", "语境与年代", "异读与反例", "解释依据"],
+    "区分一手材料、后出转述、译文和解释，记录版本差异、语境、歧义与反面材料。"
+  ),
+  theory: track(
+    "理论与推导",
+    ["定义与假设", "命题", "推理依赖", "边界与反例", "论证状态"],
+    "追溯每一关键推理所依据的定义和前提。区分证明、数值检验、猜想和未闭合步骤，不用有限实例代替证明。"
+  ),
+  replication: track(
+    "计算与复现",
+    ["数据与代码版本", "环境与参数", "复现步骤", "基准与偏差", "执行状态"],
+    "记录可复跑步骤、运行环境、随机性、容限和真实差异。明确未运行、仅审阅、重新运行或独立复算，不伪造复现成功。"
+  ),
+  manuscript: track(
+    "论文与引文",
+    ["稿件版本", "主张与出处", "图表与正文", "双向引文核对", "限制与未决项"],
+    "检查正文引文和文末条目双向对应、原文定位、图表分母和版本，保留负面结果。按目标期刊要求整理，未经许可不投稿。"
+  ),
+  review: track(
+    "独立评审",
+    ["审阅版本", "问题与定位", "影响与依据", "处置建议", "复核结论"],
+    "按影响排序，逐条标明可复核的位置与依据。区分作者自查、独立复核和期刊决定。复验只对实际修改过的版本作结论。"
+  )
+};
+var trackIds = Object.keys(academicTracks);
+var isAcademic = (value) => ["academic", "学术研究", "专业学术研究", "学术", "科研"].includes(value.trim().toLowerCase());
+function academicTrack(unit) {
+  if (!isAcademic(unit.area)) return;
+  if (unit.track) return academicTracks[unit.track];
+  if (unit.fields) return Object.values(academicTracks).find((t) => t.fields.length === unit.fields.length && t.fields.every((key) => unit.fields.includes(key)));
+  return academicTracks.evidence;
+}
+function trackInfo(id2) {
+  const t = academicTracks[id2];
+  return {
+    id: id2,
+    ...t,
+    legacy_brief: t.label + "。" + t.instruction + " 逐项回报：" + t.fields.join("、") + "。只报可核实且允许共享的证据，未决内容明确标示。",
+    compatible_unit: { area: "academic", fields: t.fields, review: t.review },
+    unit: { area: "academic", track: id2, review: t.review }
+  };
+}
+var academicCatalog = () => trackIds.map(trackInfo);
+var accessLevels = ["全文", "原始材料", "摘要", "书目", "未获取"];
+var relations = ["支持", "反驳", "混合", "背景", "不足"];
+function weakLocation(value) {
+  const at = value.normalize("NFKC").trim();
+  return !at || /^(?:链接|原文|全文|见原文|见上|同上|见链接|摘要见原文|不详|未知|待查|待补|待核|未定位|未获取(?:全文)?|未见原文|仅摘要|无页码|第\s*[x?]+\s*页|[a-z]+:\/\/\S+|(?:doi:\s*)?10\.\d{4,9}\/\S+|pmid\s*:?\s*\d+|arxiv\s*:\s*\S+|tbd|unknown|n\/a|[-—.?…]+)$/i.test(at);
+}
+function academicIssue(unit, checks) {
+  const item = academicTrack(unit);
+  if (!item) return;
+  if (item === academicTracks.evidence) {
+    const access = checks["访问层级"], relation = checks["证据关系"];
+    if (!accessLevels.includes(access)) return "请明确访问层级 · " + accessLevels.join("、");
+    if (!relations.includes(relation)) return "请明确证据关系 · " + relations.join("、");
+    const isClaim = !["背景", "不足"].includes(relation);
+    if (isClaim && ["摘要", "书目", "未获取"].includes(access)) return "仅摘要、书目或未获取的材料只能记录背景或不足，不能作定论";
+    if (isClaim && /(?:已撤回|已撤稿|(?:^|[\s·,，:：/（(])(?:撤回|撤稿|retracted)(?:$|[\s·,，:：/）)]))/i.test(checks["来源与版本"]))
+      return "撤回材料只能标明背景或证据不足";
+    if (isClaim && weakLocation(checks["原文定位"] ?? ""))
+      return "请提供段落、页码、图表或可复核的材料定位";
+  }
+  return void 0;
+}
+
 // src/shared/work.ts
 var fields = (id2, label, unit, parts, evidence, verify) => ({ id: id2, label, unit, parts, evidence, verify });
 var guides = [
@@ -11401,6 +11511,14 @@ var guides = [
   fields("web", "网站与应用", "路由、组件或用户流程", "布局、交互、可访问性", ["环境", "交互结果"], "记录尺寸与设备，检查真实操作、错误状态及窄屏，构建通过不能代替交互验证。"),
   fields("data", "数据分析", "数据集版本、指标或图表", "口径、清洗、计算", ["样本口径", "复算结果"], "报告样本范围、空值和去重规则，用独立计算复核关键指标。"),
   fields("sheet", "表格与财务报表", "工作表与单元格范围", "数据、公式、显示", ["公式或来源", "核对值"], "核对重算后的数值、单位、汇总勾稽和异常单元格。"),
+  fields(
+    "academic",
+    "学术研究",
+    "研究问题、主张、研究或稿件版本",
+    "方案、检索、证据、分析、复现、评审",
+    academicTracks.evidence.fields,
+    "按研究任务核实原始材料、证据边界和反例。缺少资料就如实记录，不得编造引用、数据或已完成的验证。"
+  ),
   fields("research", "研究与检索", "问题、论点或引用", "来源、摘录、反证", ["来源定位", "支持范围"], "逐条对应原文位置、日期与可支持的结论，列明冲突或未知，不凭链接断言。"),
   fields("document", "写作与文档", "文档、章节或段落", "事实、结构、语气、排版", ["段落定位", "校对结果"], "核对原意、事实和术语，检查最终导出版本的可读性。"),
   fields("slides", "演示文稿", "页码、图表或母版", "论点、数据、版式", ["页码", "放映检查"], "核对数据来源，在放映或导出版本检查裁切、遮挡和阅读顺序。"),
@@ -11422,7 +11540,7 @@ var area = field(36);
 var safeKey = field(30).refine((s) => !["__proto__", "constructor", "prototype"].includes(s.toLowerCase()), "保留键名");
 var distinct = (v) => new Set(v).size === v.length;
 function guide(name2) {
-  const key = name2.trim().toLowerCase();
+  const key = isAcademic(name2) ? "academic" : name2.trim().toLowerCase();
   return guides.find((g) => g.id === key || g.label === key) ?? { ...guides.at(-1), id: key, label: name2.trim() };
 }
 var briefPatch = external_exports.strictObject({
@@ -11435,6 +11553,7 @@ var span = external_exports.strictObject({ start: external_exports.number().nonn
 var range = external_exports.string().trim().regex(/^\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}(?::\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})?$/);
 var workUnit = external_exports.strictObject({
   area: area.describe("工作领域。用 team_mode 的 guide 查询，或填自定义领域。"),
+  track: external_exports.enum(trackIds).optional().describe("学术研究阶段。area=academic 时使用，省略默认主张核验。用 guide 的 academic_tracks 查具体要求。"),
   target: field(160).describe("成果的稳定定位。跨领域指向同一对象时使用相同标识。"),
   part: field(60).optional().describe("独立部分，如公式、版式或机位。省略视作整个对象。"),
   cells: range.optional().describe("同一工作表内的 A1 单元格或矩形范围。target 指向工作表。"),
@@ -11443,7 +11562,10 @@ var workUnit = external_exports.strictObject({
   fields: external_exports.array(safeKey).min(1).max(6).refine(distinct).optional().describe("覆盖领域默认的证据字段，按验收目标决定。"),
   review: external_exports.enum(["report", "coordinator", "user"]).optional().describe("普通交接可按报告放行。重要选择交协调者，用户指定要过目才用 user。"),
   base: external_exports.number().int().nonnegative().optional().describe("可选，已知的同一对象和部分的上一次有效变更编号。0 表示无前次变更。")
-});
+}).refine((u) => !u.track || isAcademic(u.area), { message: "track 仅用于学术研究。" }).refine(
+  (u) => !u.track || !u.fields || academicTracks[u.track].fields.every((f) => u.fields.includes(f)),
+  { message: "指定学术阶段时请沿用该阶段的必要证据字段。" }
+);
 var nextWork = external_exports.strictObject({ summary: field(32), text: external_exports.string().trim().min(1).max(6e3), unit: workUnit.optional() });
 var delivery = external_exports.strictObject({
   artifact: field(240).describe("可核对的成果位置及版本，只记公开定位，不包含密钥。"),
@@ -11522,7 +11644,13 @@ function baseVersion(receipts, unit) {
   return receipts?.findLast((r) => r.unit.effect === "change" && overlaps(r.unit, unit))?.job ?? 0;
 }
 function fieldsFor(unit) {
-  return unit.fields ?? guide(unit.area).evidence;
+  return unit.fields ?? academicTrack(unit)?.fields ?? guide(unit.area).evidence;
+}
+function reviewFor(unit) {
+  if (unit.review === "user") return "user";
+  const research = academicTrack(unit);
+  if (research?.review === "coordinator") return "coordinator";
+  return unit.review ?? research?.review ?? "report";
 }
 function instruction(plan, unit, base) {
   const lines = [];
@@ -11536,7 +11664,11 @@ function instruction(plan, unit, base) {
     if (!unit) lines.push(...plan.areas.slice(0, 3).map((k) => guide(k).label + " · " + guide(k).verify));
   }
   if (unit) {
-    const g = guide(unit.area);
+    const g = guide(unit.area), track2 = academicTrack(unit);
+    if (track2) lines.push(
+      "研究任务 · " + track2.label + "。" + track2.instruction,
+      "只提供允许公开的简短证据，原始材料保留在获准的位置。主会话另行核对重要主张。"
+    );
     const example = {
       artifact: "实际成果位置与版本",
       checks: Object.fromEntries(fieldsFor(unit).map((f) => [f, "实际依据"])),
@@ -11568,6 +11700,8 @@ function deliveryIssue(unit, r) {
   if (empty(r.artifact)) return "缺少成果位置和版本";
   const missing = fieldsFor(unit).filter((f) => !Object.hasOwn(r.checks, f) || empty(r.checks[f]));
   if (missing.length) return "缺少证据 · " + missing.join("、");
+  const academic = academicIssue(unit, r.checks);
+  if (academic) return academic;
   if (unit.effect === "change") {
     if (empty(r.before) || empty(r.after)) return "需要可比较的前后值";
     if (normal(r.before) === normal(r.after)) return "报告的前后值相同，请复查实际效果";
@@ -13903,7 +14037,7 @@ function reviewReason(t, j) {
   if (!j.unit) return;
   if (briefChanged(t.brief, j)) return "任务书已更新，按当前版复核";
   if (j.baseVersion !== baseVersion(t.receipts, j.unit)) return "对象基线已变化，核对最新版本";
-  return deliveryIssue(j.unit, j.receipt) ?? (j.unit.review === "user" ? "待用户确认" : j.unit.review === "coordinator" ? "待协调者复核" : void 0);
+  return deliveryIssue(j.unit, j.receipt) ?? (reviewFor(j.unit) === "user" ? "待用户确认" : reviewFor(j.unit) === "coordinator" ? "待协调者复核" : void 0);
 }
 function recordReceipt(t, j, source, decision, evidence) {
   if (!j.unit || !j.receipt || !j.reply) throw Error("WORK_EVIDENCE: 缺少任务、回帖或交付依据。");
@@ -13953,15 +14087,18 @@ function memberWork(t, m) {
   const waiting = next?.after.map((id2) => "T" + id2).join("、");
   const stage = t.closedAt ? "已归档" : m.lastErrorCode === "teamInterrupted" ? "重载待核对" : m.lastErrorCode ? "受阻" : t.paused && !active ? "已暂停" : active ? "工作中" : current?.state === "review" || native?.waitingForReport ? "交付待验" : current?.state === "running" && native ? "待主会话转达" : waiting ? "等待依赖" : lock ? "等待同一部分" : current ? "已安排" : m.runState === "stopped" ? "离线" : "待命";
   const reason = t.closedAt ? "历史只读" : m.lastErrorCode === "teamInterrupted" ? "需要核实现有成果，未重派" : m.lastErrorCode ? "保留原线程，等待排障" : t.paused ? active ? "当前任务继续，后续已暂停" : "用户允许恢复后只续缺口" : current?.issue || (active && current?.unit && briefChanged(t.brief, current) ? "要求已更新，交付后需复核" : !active && waiting ? "等待 " + waiting + " 交付" : !active && lock ? "等待 T" + lock.id + " 释放修改范围" : !active && current?.state === "running" && native ? "等待主会话向原路径交接" : !active && native?.waitingForReport ? "未收到可核实的公开回执" : !active && current?.state === "review" ? "请先核对交付与当前要求" : !current && !active ? last ? "已交付，暂无下一项" : "暂无待办" : void 0);
+  const study = current ? unit : last?.unit;
   return {
     stage,
     reason,
     unit,
+    academic_stage: study ? academicTrack(study)?.label : void 0,
     brief_version: current?.briefVersion,
     base: current?.baseVersion,
     job: current?.id,
     next: next ? { job: next.id, summary: next.summary || next.text.slice(0, 52), after: next.after } : void 0,
     proof: unit ? fieldsFor(unit) : void 0,
+    review_by: unit ? reviewFor(unit) : void 0,
     report: current?.receipt,
     last
   };
@@ -14800,7 +14937,7 @@ var TeamCoordinator = class {
 
 // src/native-panel.ts
 var teamBoardInput = external_exports.strictObject({ view: external_exports.literal("network").optional() });
-var uri = "ui://swarm-zh/v0.2.0-beta.14/board.html";
+var uri = "ui://swarm-zh/v0.2.0-beta.15/board.html";
 var mimeType = "text/html;profile=mcp-app";
 var meta = { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
 var teamUri = uri.replace("/board.html", "/team.html");
@@ -14916,7 +15053,7 @@ var tools = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: teamMeta
   },
-  { name: "team_mode", title: "持续团队", description: "仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。guide 查领域工作指南，brief 更新共享任务书，assign 可用 unit 标记对象、部分与验收方式。handover 只读核对原人、任务依赖和分领域成果记录，绝不自动恢复。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。", inputSchema: schema(teamInput), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
+  { name: "team_mode", title: "持续团队", description: "仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。guide 查领域工作指南，专业学术研究用 area=academic 获取 12 种研究任务，将所选 track 写入 unit。brief 更新共享任务书，assign 可用 unit 标记对象、部分与验收方式。handover 只读核对原人、任务依赖和分领域成果记录，绝不自动恢复。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。", inputSchema: schema(teamInput), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
   { name: "finish_swarm", description: "仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。", inputSchema: schema(finish), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
   { name: "resume_after_auth", description: "Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.", inputSchema: schema(recovery), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "direct_message", description: "Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.", inputSchema: schema(direct), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
@@ -15189,7 +15326,8 @@ var NativePanel = class {
       if (args.action === "guide") return result({
         areas: args.area ? [guide(args.area)] : guides,
         custom: true,
-        note: "按实际成果选领域或自定义。unit.fields 可替换证据要求。不会创建团队或调用外部软件。"
+        academic_tracks: args.area && isAcademic(args.area) ? academicCatalog().map(({ id: id2, label, fields: fields2, instruction: instruction2, review }) => ({ id: id2, label, fields: fields2, instruction: instruction2, review })) : void 0,
+        note: "按实际成果选领域或自定义。专业学术用 area=academic 查研究任务，unit.track 指定阶段。关键主张须协调者复核。不会创建团队或调用外部软件。"
       });
       if (args.action === "status") {
         const bound = this.thread ? this.store.teamForThread(this.thread) : null;

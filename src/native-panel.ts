@@ -8,6 +8,7 @@ import {loadPanel} from "./panel-resource.js";
 import {z} from "zod/v4";
 import {modeOf,workerMode,type WorkerMode} from "./shared/team.js";
 import {CoordinatorTurn,guidance,type HostMeta} from "./engine/coordination.js";
+import {academicCatalog,isAcademic} from "./shared/academic.js";
 import {briefPatch,guide,guides,updateBrief,type BriefPatch} from "./shared/work.js";
 import {handover} from "./engine/work-coordination.js";
 import {parseSwarmToolInput} from "./mcp/tool-schemas.js";
@@ -19,7 +20,7 @@ import {address,groupLabel,groupName,shortText,teamInput,teamName} from "./engin
 import {memberLabel,matchesMember} from "./shared/worker-name.js";
 import {onRoster,workerCount,workerPolicy} from "./shared/worker-count.js";
 const teamBoardInput=z.strictObject({view:z.literal("network").optional()});
-const uri="ui://swarm-zh/v0.2.0-beta.14/board.html",mimeType="text/html;profile=mcp-app";
+const uri="ui://swarm-zh/v0.2.0-beta.15/board.html",mimeType="text/html;profile=mcp-app";
 const meta={ui:{resourceUri:uri},"ui/resourceUri":uri,"openai/outputTemplate":uri};
 const teamUri=uri.replace("/board.html","/team.html");
 const teamMeta={ui:{resourceUri:teamUri},"ui/resourceUri":teamUri,"openai/outputTemplate":teamUri,
@@ -84,7 +85,7 @@ const tools=[
   annotations:{readOnlyHint:true,openWorldHint:false},_meta:{ui:{visibility:["app"]}}},
  {name:"team_board",title:"蜂群 · 团队看板",description:"打开本对话的团队侧栏。要直接看关系图时传 view=network。无需 room，不创建或派发成员。",
   inputSchema:schema(teamBoardInput),annotations:{readOnlyHint:true,openWorldHint:false},_meta:teamMeta},
- {name:"team_mode",title:"持续团队",description:"仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。guide 查领域工作指南，brief 更新共享任务书，assign 可用 unit 标记对象、部分与验收方式。handover 只读核对原人、任务依赖和分领域成果记录，绝不自动恢复。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
+ {name:"team_mode",title:"持续团队",description:"仅限已明确启用的目标或明确要求的查看、管理。普通对话禁止自动查团队。guide 查领域工作指南，专业学术研究用 area=academic 获取 12 种研究任务，将所选 track 写入 unit。brief 更新共享任务书，assign 可用 unit 标记对象、部分与验收方式。handover 只读核对原人、任务依赖和分领域成果记录，绝不自动恢复。获授权后持续跟进每次交付，不因首轮做完就停止。status 加 user_requested=true 跟进同一未完成目标，纯查看不加。enable、resume、assign、返修须传 user_requested=true。空闲就用 swarm_wait(progress)，有缺口对原人 assign。总目标验收后 checkpoint 带最新 expected_head_seq、outcome=complete 和 evidence，确有阻碍用 blocked。worker_limit 为 null 表示插件不设人数上限，超过 3 人只提示。enable 开启，多人多模块时主动用 organize 的 group_label、groups 按任务分组，尊重已有分组，设置 positions、current_work。remove 传 member 或 instance_id 单独移出一人，不重建房间。assign 传 summary 作为简短工作，after 记录真实前序交接，pause 暂停后续派发，resume 继续，resolve 核对交付，close 只在用户明确关闭团队时使用。写入提供 room，除 enable 外还需最新 revision。",inputSchema:schema(teamInput),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"finish_swarm",description:"仅用户明确要求结束整个蜂群且已经全部验收时使用。关闭后房间只读。阶段交付只用 post_message，平常保留待命团队。",inputSchema:schema(finish),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:"resume_after_auth",description:"Only after the user confirms the worker login has been restored. Request one confirmation on the original paused worker. Does not log in or recreate a worker. Check status and actual reply separately.",inputSchema:schema(recovery),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
  {name:"direct_message",description:"Relay a user instruction to one active worker thread without writing it to the board. Only for explicit user steering.",inputSchema:schema(direct),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
@@ -306,7 +307,9 @@ export class NativePanel{
    if(name==="team_mode"){
      const args=teamInput.parse(raw);
      if(args.action==="guide")return result({areas:args.area?[guide(args.area)]:guides,custom:true,
-       note:"按实际成果选领域或自定义。unit.fields 可替换证据要求。不会创建团队或调用外部软件。"});
+       academic_tracks:args.area&&isAcademic(args.area)?academicCatalog().map(({id,label,fields,instruction,review})=>
+         ({id,label,fields,instruction,review})):undefined,
+       note:"按实际成果选领域或自定义。专业学术用 area=academic 查研究任务，unit.track 指定阶段。关键主张须协调者复核。不会创建团队或调用外部软件。"});
      if(args.action==="status"){
        const bound=this.thread?this.store.teamForThread(this.thread):null;
        if(!bound)return result({...workerPolicy,enabled:false,room:this.active||null,has_thread:!!this.thread,worker_mode:this.thread?this.store.workerPreference(this.thread):undefined});

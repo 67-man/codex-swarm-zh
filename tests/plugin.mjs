@@ -42,6 +42,11 @@ try{
   assert(catalog.areas.some(g=>g.id==="sheet"));
   assert(catalog.areas.some(g=>g.id==="office"));
   assert(catalog.custom);
+  const academy=(await tool("team_mode",{action:"guide",area:"academic"})).structuredContent;
+  assert.equal(academy.academic_tracks.length,12);
+  assert.equal(academy.academic_tracks.find(t=>t.id==="evidence").review,"coordinator");
+  assert(panel.text.includes("研究环节")&&panel.text.includes("academic_stage"));
+  console.log("PASS academic catalog via MCP, panel labels, no implicit team");
   assert(panel.text.includes("tm-work-body")&&panel.text.includes("SwarmWork"));
   const start={project,title:"本机测试",model:"fixture"};
   const props=tools.find(t=>t.name==="swarm").inputSchema.properties;

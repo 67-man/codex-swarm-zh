@@ -1,6 +1,7 @@
 import type {MemberRecord} from "../shared/contracts.js";
 import type {TeamJob,TeamState} from "../shared/team.js";
-import {baseVersion,briefChanged,deliveryIssue,guide,fieldsFor,instruction,overlaps,type WorkUnit,type Receipt} from "../shared/work.js";
+import {academicTrack} from "../shared/academic.js";
+import {baseVersion,briefChanged,deliveryIssue,guide,fieldsFor,instruction,overlaps,reviewFor,type WorkUnit,type Receipt} from "../shared/work.js";
 
 export const openJob=(j:TeamJob)=>j.state!=="done"&&j.state!=="cancelled";
 const changing=(a?:WorkUnit,b?:WorkUnit)=>!!a&&!!b&&a.effect==="change"&&b.effect==="change"&&overlaps(a,b);
@@ -30,7 +31,7 @@ export function reviewReason(t:TeamState,j:TeamJob){
   if(briefChanged(t.brief,j))return "任务书已更新，按当前版复核";
   if(j.baseVersion!==baseVersion(t.receipts,j.unit))return "对象基线已变化，核对最新版本";
   return deliveryIssue(j.unit,j.receipt)??
-    (j.unit.review==="user"?"待用户确认":j.unit.review==="coordinator"?"待协调者复核":undefined);
+    (reviewFor(j.unit)==="user"?"待用户确认":reviewFor(j.unit)==="coordinator"?"待协调者复核":undefined);
 }
 export function recordReceipt(t:TeamState,j:TeamJob,source:Receipt["source"],decision:Receipt["decision"],evidence?:string){
   if(!j.unit||!j.receipt||!j.reply)throw Error("WORK_EVIDENCE: 缺少任务、回帖或交付依据。");
@@ -71,9 +72,10 @@ export function memberWork(t:TeamState,m:MemberRecord){
     !active&&native?.waitingForReport?"未收到可核实的公开回执":
     !active&&current?.state==="review"?"请先核对交付与当前要求":
     !current&&!active?(last?"已交付，暂无下一项":"暂无待办"):undefined);
-  return {stage,reason,unit,brief_version:current?.briefVersion,base:current?.baseVersion,job:current?.id,
+  const study=current?unit:last?.unit;
+  return {stage,reason,unit,academic_stage:study?academicTrack(study)?.label:undefined,brief_version:current?.briefVersion,base:current?.baseVersion,job:current?.id,
     next:next?{job:next.id,summary:next.summary||next.text.slice(0,52),after:next.after}:undefined,
-    proof:unit?fieldsFor(unit):undefined,report:current?.receipt,last};
+    proof:unit?fieldsFor(unit):undefined,review_by:unit?reviewFor(unit):undefined,report:current?.receipt,last};
 }
 
 // This view never writes, resumes or sends messages. Full receipts remain
